@@ -29,6 +29,7 @@ class DynamicObstacleManager:
         self.spawn_timer = 0.0
         self.spawn_interval = 12.0  # Spawn a dynamic obstacle every 12 seconds
         self.random_spawn_enabled = False
+        self._static_grid = None  # rocks and terrain only, used to restore cells
 
     def reset(self, model):
         """Reset obstacle positions to hidden underground."""
@@ -47,6 +48,8 @@ class DynamicObstacleManager:
         Spawns a dynamic obstacle at coordinates (x, y).
         Moves the body in MuJoCo and updates the ground truth grid.
         """
+        if self._static_grid is None:
+            self._static_grid = ground_truth_grid.copy()
         if not self.inactive_obstacles:
             # Re-use the oldest active obstacle (FIFO)
             oldest_name = list(self.active_obstacles.keys())[0]
@@ -101,18 +104,22 @@ class DynamicObstacleManager:
         for i in range(idx, len(xy)):
             px, py = float(xy[i, 0]), float(xy[i, 1])
             dist = math.sqrt((px - dx)**2 + (py - dy)**2)
-            if 1.2 <= dist <= 2.5:
+            # Never on a landing pad, or the drone would have nowhere to land
+            if 1.2 <= dist <= 2.5 and self._clear_of_pads(px, py):
                 target_pt = (px, py)
                 break
         
-        if not target_pt and idx < len(xy):
-            target_pt = (float(xy[-1, 0]), float(xy[-1, 1]))
-            
         if target_pt:
             # Spawn exactly on the waypoint
             return self.spawn_obstacle(model, data, target_pt[0], target_pt[1], ground_truth_grid)
         
         return self.spawn_random(model, data, ground_truth_grid)
+
+    @staticmethod
+    def _clear_of_pads(x, y, margin=0.65):
+        pads = [(-4.0, -4.0, 0.6), (-4.0, 4.0, 0.4), (4.0, 4.0, 0.4),
+                (4.0, -4.0, 0.4), (0.0, 2.0, 0.4), (0.0, -2.0, 0.4)]
+        return all(math.hypot(x - px, y - py) > r + margin for px, py, r in pads)
 
     def spawn_random(self, model, data, ground_truth_grid):
         """
@@ -194,4 +201,5 @@ class DynamicObstacleManager:
             pad_mask |= ((RX - px)**2 + (RY - py)**2) < pr**2
             
         final_mask = mask & ~pad_mask
-        grid[final_mask] = 0 if remove else 1
+        # Removing an obstacle brings back whatever was there before, so rocks are never erased
+        grid[final_mask] = self._static_grid[final_mask] if remove else 1

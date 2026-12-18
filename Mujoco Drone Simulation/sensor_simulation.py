@@ -38,7 +38,38 @@ _PADS = [
     ("Pad 4",  0.0,  2.0, 0.4),
     ("Pad 5",  0.0, -2.0, 0.4),
 ]
+def _load_heightmap():
+    """
+    Loads the same PNG that MuJoCo uses for the terrain, so the autopilot and the physics
+    engine agree about where the ground is. MuJoCo puts the top image row at +Y and
+    stretches the values to the full 0..1 range, so the same is done here.
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rough_terrain_heightmap.png")
+    try:
+        from PIL import Image
+        img = np.asarray(Image.open(path).convert("L"), dtype=np.float64)[::-1]
+        return ((img - img.min()) / max(1.0, img.max() - img.min())).tolist()
+    except Exception as e:
+        print(f"[TERRAIN] Heightmap not available ({e}); using the analytic formula.")
+        return None
+
+_HEIGHTMAP = _load_heightmap()
+
 def get_terrain_height(x, y):
+    """Terrain height in metres at world (x, y), interpolated from the heightmap."""
+    if _HEIGHTMAP is None:
+        return _analytic_terrain_height(x, y)
+    n = len(_HEIGHTMAP)
+    c = max(0.0, min(1.0, (x + 8.0) / 16.0)) * (n - 1)
+    r = max(0.0, min(1.0, (y + 8.0) / 16.0)) * (n - 1)
+    c0 = min(n - 2, int(c));  r0 = min(n - 2, int(r))
+    tc = c - c0;  tr = r - r0
+    low, high = _HEIGHTMAP[r0], _HEIGHTMAP[r0 + 1]
+    a = low[c0]  * (1.0 - tc) + low[c0 + 1]  * tc
+    b = high[c0] * (1.0 - tc) + high[c0 + 1] * tc
+    return 0.4 * (a * (1.0 - tr) + b * tr)
+
+def _analytic_terrain_height(x, y):
     h_val  = 120.0
     h_val += 60.0 * math.sin(0.4 * x)  * math.cos(0.4 * y)
     h_val += 30.0 * math.sin(1.1 * x + 0.5) * math.cos(0.9 * y - 0.2)
@@ -188,7 +219,8 @@ class SensorSimulationSuite:
         pos = data.qpos[qa:qa+3].copy()
         quat = data.qpos[qa+3:qa+7].copy()
         vel = data.qvel[va:va+3].copy()
-        omega_world = data.qvel[va+3:va+6].copy()
+        # MuJoCo stores a free joint's angular velocity in the body frame already
+        omega_body = data.qvel[va+3:va+6].copy()
 
         # Euler angles from quaternion [w, x, y, z]
         w, x, y, z = quat
@@ -197,14 +229,14 @@ class SensorSimulationSuite:
         pitch = math.asin(sinp)
         yaw   = math.atan2(2.0*(w*z + x*y), 1.0 - 2.0*(y*y + z*z))
 
-        return pos, vel, quat, roll, pitch, yaw, omega_world
+        return pos, vel, quat, roll, pitch, yaw, omega_body
 
     def step(self, model, data):
         self.step_count += 1
         t = data.time
 
         # Read Ground Truth states
-        pos_gt, vel_gt, quat_gt, roll_gt, pitch_gt, yaw_gt, omega_world = self._read_ground_truth(model, data)
+        pos_gt, vel_gt, quat_gt, roll_gt, pitch_gt, yaw_gt, omega_body = self._read_ground_truth(model, data)
         x_gt, y_gt, z_gt = pos_gt
         vx_gt, vy_gt, vz_gt = vel_gt
 
@@ -232,9 +264,6 @@ class SensorSimulationSuite:
         # Ground truth proper acceleration (sensed by accelerometer): acceleration minus gravity
         acc_proper_world = acc_world_gt + np.array([0.0, 0.0, 9.81])
         acc_proper_body = rotate_vector_by_quat(acc_proper_world, quat_conjugate(quat_gt))
-
-        # Ground truth angular velocity in body frame
-        omega_body = rotate_vector_by_quat(omega_world, quat_conjugate(quat_gt))
 
         # ============================================================
         #  1. Simulate Raw Sensors (Noise Injection)

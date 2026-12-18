@@ -1,0 +1,30 @@
+{
+  "name": "neon-grid-drone",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Autonomous drone simulation running the real MuJoCo physics engine in the browser",
+  "scripts": {
+    "sync": "node scripts/sync-assets.mjs",
+    "dev": "npm run sync && vite",
+    "build": "npm run sync && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@fontsource/b612": "5.3.1",
+    "@fontsource/b612-mono": "5.3.1",
+    "@mujoco/mujoco": "4.2.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/three": "0.187.0",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

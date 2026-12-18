@@ -5,40 +5,27 @@ echo Starting Neon Grid Space Simulation - Environment Creation
 echo ==========================================================
 echo.
 
-set PYTHON_EXE=C:\Users\Dell\AppData\Local\Programs\Python\Python312\python.exe
+cd /d "%~dp0"
 
-:: Verify Python installation
-if not exist "%PYTHON_EXE%" (
-    echo [ERROR] Python 3.12 executable was not found at:
-    echo %PYTHON_EXE%
-    echo Checking if default 'python' command is available...
-    where python >nul 2>nul
-    if %ERRORLEVEL% equ 0 (
-        set PYTHON_EXE=python
-        echo [INFO] Using system default 'python' instead.
-    ) else (
-        echo [ERROR] Python is not found on your system PATH or at the specified location.
-        echo Please ensure Python is installed and configured.
-        pause
-        exit /b 1
-    )
+:: Use Python from PATH, or the original install location if it is there
+set PYTHON_EXE=python
+if exist "C:\Users\Dell\AppData\Local\Programs\Python\Python312\python.exe" set PYTHON_EXE=C:\Users\Dell\AppData\Local\Programs\Python\Python312\python.exe
+"%PYTHON_EXE%" --version
+if errorlevel 1 (
+    echo [ERROR] Python was not found. Install Python 3.10 or newer from python.org
+    echo         and tick "Add python.exe to PATH" during setup.
+    pause
+    exit /b 1
 )
-
-echo [INFO] Using Python: %PYTHON_EXE%
 echo.
 
-:: Verify/install packages
-echo [INFO] Checking dependencies (mujoco, pillow)...
-"%PYTHON_EXE%" -c "import mujoco; print('  - mujoco version:', mujoco.__version__)" 2>nul
-if %ERRORLEVEL% neq 0 (
-    echo [INFO] Installing missing 'mujoco' package...
-    "%PYTHON_EXE%" -m pip install mujoco
-)
-
-"%PYTHON_EXE%" -c "import PIL; print('  - pillow version:', PIL.__version__)" 2>nul
-if %ERRORLEVEL% neq 0 (
-    echo [INFO] Installing missing 'pillow' package...
-    "%PYTHON_EXE%" -m pip install pillow
+:: Install everything the simulation needs
+echo [INFO] Checking dependencies...
+"%PYTHON_EXE%" -m pip install --quiet -r requirements.txt
+if errorlevel 1 (
+    echo [ERROR] Could not install the dependencies. Check your internet connection.
+    pause
+    exit /b 1
 )
 echo [INFO] Dependencies checked.
 echo.

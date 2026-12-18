@@ -6,7 +6,9 @@ import numpy as np
 import mujoco
 
 # Ensure we can import from the workspace directory
-sys.path.append(os.path.abspath("."))
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(_ROOT)
+sys.path.append(_ROOT)
 
 from simulate import DroneAutopilot
 from sensor_simulation import SensorSimulationSuite

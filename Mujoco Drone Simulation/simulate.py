@@ -14,7 +14,7 @@ import mujoco
 import mujoco.viewer
 # pyrefly: ignore [missing-import]
 from PIL import Image, ImageDraw
-from sensor_simulation import SensorSimulationSuite
+from sensor_simulation import SensorSimulationSuite, get_terrain_height
 
 # Advanced Research Modules
 from terrain_scanner import TerrainScanner
@@ -48,25 +48,7 @@ _GEOM_COLOR = np.array([0.0, 1.0, 0.5, 0.8], dtype=np.float32)
 #  Terrain height
 # ============================================================
 
-def get_terrain_height(x, y):
-    """Terrain height at world (x,y) — pure scalar math, no allocation."""
-    h_val  = 120.0
-    h_val += 60.0 * math.sin(0.4 * x)  * math.cos(0.4 * y)
-    h_val += 30.0 * math.sin(1.1 * x + 0.5) * math.cos(0.9 * y - 0.2)
-    h_val += 15.0 * math.sin(2.5 * x)  * math.sin(2.8 * y)
-    h_val +=  5.0 * math.sin(6.0 * x)  * math.cos(5.5 * y)
-    flatten_factor = 1.0
-    for _, px, py, pr in _PADS:
-        dx = x - px;  dy = y - py
-        d = math.sqrt(dx*dx + dy*dy)
-        if d < pr:
-            flatten_factor = 0.0;  break
-        elif d < pr + 0.4:
-            t = (d - pr) / 0.4
-            f = 3.0*t*t - 2.0*t*t*t
-            if f < flatten_factor:
-                flatten_factor = f
-    return 0.4 * (h_val * flatten_factor / 255.0)
+# get_terrain_height now lives in sensor_simulation.py and reads the real heightmap.
 
 
 # ============================================================
@@ -184,6 +166,16 @@ class DronePhysicsController:
         yaw   = math.atan2(2.0*(w*z+x*y), 1.0-2.0*(y*y+z*z))
         return roll, pitch, yaw
 
+    @staticmethod
+    def _heading_torque_to_world(t_roll, t_pitch, yaw):
+        """
+        Roll and pitch torques are worked out about the drone's own axes, but xfrc_applied
+        expects world axes. Without this rotation the stabiliser pushes the wrong way as soon
+        as the drone faces west, and it tips over.
+        """
+        c = math.cos(yaw);  s = math.sin(yaw)
+        return c*t_roll - s*t_pitch, s*t_roll + c*t_pitch
+
     def apply_forces(self, tx, ty, tz, target_yaw=None,
                      target_vx=0.0, target_vy=0.0, dt=0.005, mode="position"):
         pos, vel, omega, quat = self._read_state()
@@ -192,7 +184,10 @@ class DronePhysicsController:
         if self._prev_ez == 0.0:
             self._prev_ez = ez
         dez = (ez - self._prev_ez) / dt
-        iz  = max(-self.INT_CLAMP, min(self.INT_CLAMP, self._iz + ez*dt))
+        # Anti-windup: integrate only near the target, so climbs do not overshoot
+        iz  = self._iz
+        if abs(ez) < 0.3:
+            iz = max(-self.INT_CLAMP, min(self.INT_CLAMP, iz + ez*dt))
         self._iz = iz;  self._prev_ez = ez
         f_z = self.KP_Z*ez + self.KI_Z*iz + self.KD_Z*dez + self._hover_ff
         # Horizontal PD
@@ -214,8 +209,9 @@ class DronePhysicsController:
         roll, pitch, cur_yaw = self._quat_rpy(quat)
         ox = float(omega[0]);  oy = float(omega[1]);  oz = float(omega[2])
         kr = self.K_DRAG_ROT
-        t_roll  = -self.KP_ATT*roll  - (self.KD_ATT+kr)*ox
-        t_pitch = -self.KP_ATT*pitch - (self.KD_ATT+kr)*oy
+        t_roll, t_pitch = self._heading_torque_to_world(-self.KP_ATT*roll, -self.KP_ATT*pitch, cur_yaw)
+        t_roll  -= (self.KD_ATT+kr)*ox
+        t_pitch -= (self.KD_ATT+kr)*oy
         if target_yaw is None:
             t_yaw = -(self.KD_ATT+kr)*oz
         else:
@@ -235,10 +231,11 @@ class DronePhysicsController:
         f_z = self._hover_ff - self.K_DRAG_LIN*vz
         f_x = -self.KP_XY*vx*self.mass - self.K_DRAG_LIN*vx
         f_y = -self.KP_XY*vy*self.mass - self.K_DRAG_LIN*vy
-        roll, pitch, _ = self._quat_rpy(quat)
+        roll, pitch, cur_yaw = self._quat_rpy(quat)
         kr = self.K_DRAG_ROT
-        t_roll  = -self.KP_ATT*roll  - (self.KD_ATT+kr)*ox
-        t_pitch = -self.KP_ATT*pitch - (self.KD_ATT+kr)*oy
+        t_roll, t_pitch = self._heading_torque_to_world(-self.KP_ATT*roll, -self.KP_ATT*pitch, cur_yaw)
+        t_roll  -= (self.KD_ATT+kr)*ox
+        t_pitch -= (self.KD_ATT+kr)*oy
         t_yaw   =  self.KP_YAW*(rate - oz) - kr*oz
         xf=self.data.xfrc_applied; b=self.body_id
         xf[b,0]=f_x; xf[b,1]=f_y; xf[b,2]=f_z
@@ -285,6 +282,10 @@ class DroneAutopilot:
         # ── Flight parameters ──────────────────────────────────────────────
         self.hover_height   = 1.5
         self.resting_height = 0.12
+        self.descent_rate   = 0.9    # m/s  – landing speed
+        self._descent_z     = None   # moving altitude setpoint while landing
+        # Manual flight: the point, height and heading the drone holds while hovering
+        self.hold           = None   # [x, y, height above ground, yaw]
         self.cruise_speed   = 1.4    # m/s  – physics-driven, not teleported
         self.home_x         = -4.0
         self.home_y         = -4.0
@@ -345,12 +346,12 @@ class DroneAutopilot:
         # Load ground truth grid
         if os.path.exists("map_data.json"):
             try:
-                with open("map_data.json") as f:
-                    mdata = json.load(f)
-                self.ground_truth_grid = np.array(mdata["grid"], dtype=np.int8)
-                print("[AUTOPILOT] Loaded ground truth occupancy grid from map_data.json")
+                # map_data.json holds the DISCOVERED map (with unknown cells), so it must never be
+                # used as the ground truth. Build the truth from the MuJoCo model every time.
+                self.ground_truth_grid = build_ground_truth_grid(self.model, self.grid_size)
+                print("[AUTOPILOT] Ground truth occupancy grid built from the MuJoCo model")
             except Exception as e:
-                print(f"[AUTOPILOT] Warning loading map_data.json: {e}")
+                print(f"[AUTOPILOT] Warning building ground truth: {e}")
                 _, self.ground_truth_grid = generate_map(self.model, self.data)
         else:
             _, self.ground_truth_grid = generate_map(self.model, self.data)
@@ -549,8 +550,71 @@ class DroneAutopilot:
             print("\n[CTRL] Takeoff! Climbing to hover height...")
         elif self.state in ("HOVER","SCANNING","GOTO_TARGET","AUTOLAND"):
             self.state = "LANDING_HOME"
+            self._descent_z = None
+            self.target_pad = None
+            self.target_pos = None
             self.log_event("LAND_HOME_CMD")
-            print("\n[CTRL] Returning home and landing...")
+            print("\n[CTRL] Landing at the current position...")
+
+    def cmd_nudge(self, forward=0.0, left=0.0, up=0.0, turn=0.0):
+        """
+        Manual flight. The MuJoCo viewer only reports key presses, not releases, so each press
+        moves the hover point: forward/left in metres relative to the heading, up in metres,
+        turn in radians. Taking control pauses any route; S resumes it.
+        """
+        if self.state == "GOTO_TARGET":
+            self.show_path = False
+            self.state = "HOVER"
+            self.hold = None
+        if self.state != "HOVER":
+            print(f"\n[MANUAL] Take off first (L). Current: {self.state}");  return
+        x, y, height, yaw = self.hover_hold()
+        x = max(-7.4, min(7.4, x + forward*math.cos(yaw) - left*math.sin(yaw)))
+        y = max(-7.4, min(7.4, y + forward*math.sin(yaw) + left*math.cos(yaw)))
+        self.hold = [x, y, max(0.4, min(4.0, height + up)), yaw + turn]
+        print(f"[MANUAL] Hover point ({x:.1f}, {y:.1f}), {self.hold[2]:.2f} m above ground")
+
+    def cmd_stop(self):
+        """SPACE key – cancel everything and hover in place."""
+        if self.state in ("LANDED",):
+            return
+        self.state = "HOVER"
+        self.hold = None
+        self.show_path = False
+        self.target_pad = None
+        self.target_pos = None
+        self.log_event("STOP")
+        print("\n[CTRL] Stopped. Holding position.")
+
+    def hover_hold(self):
+        """Returns the hover point, capturing the current position the first time."""
+        if self.hold is None:
+            qa = self.qpos_adr;  qp = self.data.qpos
+            _, _, yaw = self.physics._quat_rpy(self.data.xquat[self.drone_body_id])
+            self.hold = [float(qp[qa]), float(qp[qa+1]), self.hover_height, yaw]
+        return self.hold
+
+    def descend_towards(self, floor, dt):
+        """Lowers the altitude setpoint at a steady rate so the drone lands softly."""
+        if self._descent_z is None:
+            self._descent_z = float(self.data.qpos[self.qpos_adr+2])
+        self._descent_z = max(floor, self._descent_z - self.descent_rate*dt)
+        return self._descent_z
+
+    def replan_to_target(self):
+        """Plans again from the current position, used when a paused route is resumed."""
+        qa = self.qpos_adr;  qp = self.data.qpos
+        path, _ = self.plan_path(self._world_to_grid(float(qp[qa]), float(qp[qa+1])),
+                                 self._world_to_grid(*self.target_pos))
+        if path is None: return False
+        self.shortest_path_coords = []
+        for gx, gy in path:
+            wx, wy = self._grid_to_world(gx, gy)
+            self.shortest_path_coords.append({"grid_x": gx, "grid_y": gy, "x": round(wx,3), "y": round(wy,3)})
+        self._build_path_arrays()
+        self.current_path_idx = 0
+        self.path_blocked = False
+        return True
 
     def cmd_scan(self):
         """C key – start 360° scan to build occupancy grid."""
@@ -577,6 +641,9 @@ class DroneAutopilot:
                 self.log_event("TAKEOFF_FOR_GOTO", self.target_pad)
                 print("[NAV] Path shown. Taking off first...")
             elif self.state == "HOVER":
+                if not self.replan_to_target():
+                    self.show_path = False
+                    print(f"[NAV] No clear route to {self.target_pad}.");  return
                 self.state = "GOTO_TARGET"
                 self.log_event("GOTO_TARGET_START", self.target_pad, self.target_pos[0], self.target_pos[1])
                 print(f"[NAV] Path shown. Flying to {self.target_pad}...")
@@ -584,6 +651,7 @@ class DroneAutopilot:
         elif not self.show_path:
             if self.state in ("TAKEOFF", "GOTO_TARGET"):
                 self.state = "HOVER"
+                self.hold = None
                 print("\n[NAV] Path line disappeared! Drone hovering in place.")
 
     def cmd_goto(self, pad_name):
@@ -771,6 +839,27 @@ def run_dijkstra(grid, start_coords, end_coords):
     return path, dist[end_coords]
 
 
+def build_ground_truth_grid(model, grid_size=160):
+    """Occupancy grid (0 free, 1 occupied) from the rocks and terrain in the MuJoCo model."""
+    grid  = np.zeros((grid_size, grid_size), dtype=np.int8)
+    axis  = np.linspace(-8.0, 8.0, grid_size)
+    RX, RY = np.meshgrid(axis, axis)
+    nrow, ncol = int(model.hfield_nrow[0]), int(model.hfield_ncol[0])
+    heights = np.asarray(model.hfield_data).reshape(nrow, ncol) * float(model.hfield_size[0][2])
+    rows = np.rint((axis + 8.0)/16.0*(nrow-1)).astype(int)
+    cols = np.rint((axis + 8.0)/16.0*(ncol-1)).astype(int)
+    grid[heights[np.ix_(rows, cols)] > 0.22] = 1
+    for b in range(model.nbody):
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b)
+        if name and (name.startswith("rock_") or name.startswith("dyn_")):
+            bx, by, _ = model.body_pos[b]
+            size = model.geom_size[model.body_geomadr[b]]
+            grid[(RX-bx)**2 + (RY-by)**2 < (max(size[0], size[1])*1.15)**2] = 1
+    for _, px, py, pr in _PADS:
+        grid[(RX-px)**2 + (RY-py)**2 < pr**2] = 0
+    return grid
+
+
 def generate_map(model, data, grid_size=160, visual_size=640):
     """
     Builds the occupancy grid from terrain + rocks.
@@ -779,45 +868,7 @@ def generate_map(model, data, grid_size=160, visual_size=640):
     """
     print("[MAP] Building occupancy grid...")
 
-    grid  = np.zeros((grid_size, grid_size), dtype=np.int8)
-    rocks = []
-    for b in range(model.nbody):
-        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b)
-        if name and (name.startswith("rock_") or name.startswith("dyn_")):
-            bx, by, _ = model.body_pos[b]
-            g_adr = model.body_geomadr[b]
-            br = max(model.geom_size[g_adr][0], model.geom_size[g_adr][1]) * 1.15
-            rocks.append((float(bx), float(by), br))
-
-    cols = np.linspace(-8.0, 8.0, grid_size, dtype=np.float32)
-    rows = np.linspace(-8.0, 8.0, grid_size, dtype=np.float32)
-    RX, RY = np.meshgrid(cols, rows)
-
-    rock_mask = np.zeros((grid_size,grid_size), dtype=bool)
-    for bx,by,br in rocks:
-        rock_mask |= ((RX-bx)**2 + (RY-by)**2) < br**2
-
-    pad_mask = np.zeros((grid_size,grid_size), dtype=bool)
-    for _,px,py,pr in _PADS:
-        pad_mask |= ((RX-px)**2 + (RY-py)**2) < pr**2
-
-    H  = (120.0
-          + 60.0*np.sin(0.4*RX)*np.cos(0.4*RY)
-          + 30.0*np.sin(1.1*RX+0.5)*np.cos(0.9*RY-0.2)
-          + 15.0*np.sin(2.5*RX)*np.sin(2.8*RY)
-          +  5.0*np.sin(6.0*RX)*np.cos(5.5*RY))
-
-    FF = np.ones((grid_size,grid_size), dtype=np.float32)
-    for _,px,py,pr in _PADS:
-        D = np.sqrt((RX-px)**2 + (RY-py)**2)
-        FF[D<pr] = 0.0
-        mask = (D>=pr) & (D<pr+0.4)
-        t = (D[mask]-pr)/0.4
-        FF[mask] = np.minimum(FF[mask], 3.0*t*t - 2.0*t*t*t)
-
-    H_scaled = 0.4*(H*FF/255.0)
-    grid[rock_mask & ~pad_mask] = 1
-    grid[~pad_mask & (H_scaled > 0.22)] = 1
+    grid = build_ground_truth_grid(model, grid_size)
 
     # Build a Dijkstra full-tour path just for the visual map
     targets = []
@@ -948,7 +999,8 @@ def run_simulation():
                     ap.obstacle_manager.spawn_random(model, data, ap.ground_truth_grid)
             # K – Kill Switch
             elif key_char == 'k' or keycode in (75, 107):
-                ap.kill_switch_active = True
+                if ap.state != "LANDED":
+                    ap.kill_switch_active = True
             # P – Toggle Pathfinder Algorithm
             elif key_char == 'p' or keycode in (80, 112):
                 if ap.planner_algorithm == "A*":
@@ -961,6 +1013,16 @@ def run_simulation():
                 ap.obstacle_manager.random_spawn_enabled = not ap.obstacle_manager.random_spawn_enabled
                 status = "ENABLED (Interval: 12s)" if ap.obstacle_manager.random_spawn_enabled else "DISABLED"
                 print(f"\n[DYNAMIC] Periodic random obstacle spawning: {status}")
+            # Manual flight: arrow keys, PageUp/PageDown, comma/period, Space
+            elif keycode == 265: ap.cmd_nudge(forward=0.5)
+            elif keycode == 264: ap.cmd_nudge(forward=-0.5)
+            elif keycode == 263: ap.cmd_nudge(left=0.5)
+            elif keycode == 262: ap.cmd_nudge(left=-0.5)
+            elif keycode == 266: ap.cmd_nudge(up=0.25)
+            elif keycode == 267: ap.cmd_nudge(up=-0.25)
+            elif keycode == 44:  ap.cmd_nudge(turn=math.radians(30))
+            elif keycode == 46:  ap.cmd_nudge(turn=-math.radians(30))
+            elif keycode == 32:  ap.cmd_stop()
             # 1-5 / H – fly to pad
             elif key_char in _KEY_PAD:
                 ap.cmd_goto(_KEY_PAD[key_char])
@@ -977,6 +1039,10 @@ def run_simulation():
         print("+------------------------------------------------------+")
         print("|  CONTROLS                                            |")
         print("|   L         - Takeoff  (press again to land)         |")
+        print("|   Arrows    - Move 0.5 m per press (while hovering)  |")
+        print("|   PgUp/PgDn - Up / down 0.25 m per press             |")
+        print("|   , and .   - Turn left / right 30 degrees           |")
+        print("|   Space     - Stop and hover                         |")
         print("|   C         - Scan terrain (must be hovering)        |")
         print("|   S         - Show / Hide path overlay               |")
         print("|   O         - Spawn dynamic obstacle on path/arena   |")
@@ -1114,7 +1180,9 @@ def run_simulation():
                     viewer.user_scn.ngeom = geom_idx
 
                 # ── 6. Sync viewer ─────────────────────────────────────────
-                viewer.sync()
+                # The viewer redraws at about 66 fps; physics keeps running at 200 Hz
+                if step_count % 3 == 0:
+                    viewer.sync()
 
                 # ── 7. Real-time pacing ────────────────────────────────────
                 elapsed = time.perf_counter() - t0

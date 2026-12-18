@@ -79,6 +79,7 @@ class EmergencyLandingBehavior(Behavior):
     """Priority 4: Emergency Landing. Descent in-place to the terrain."""
     def __init__(self):
         super().__init__("Emergency Landing", 4)
+        self._still_time = 0.0
 
     def check_trigger(self, drone):
         return drone.state == "LANDING_HOME"
@@ -87,10 +88,16 @@ class EmergencyLandingBehavior(Behavior):
         qp = drone.data.qpos; qa = drone.qpos_adr
         dx, dy, dz = float(qp[qa]), float(qp[qa+1]), float(qp[qa+2])
         
-        tz = get_terrain_height(dx, dy) + drone.resting_height
-        drone.physics.apply_forces(dx, dy, tz, target_yaw=0.0, dt=dt)
-        
-        if dz <= get_terrain_height(dx, dy) + drone.resting_height + 0.08:
+        floor = get_terrain_height(dx, dy) + drone.resting_height
+        tz = drone.descend_towards(floor, dt)
+        drone.physics.apply_forces(dx, dy, tz, target_yaw=None, dt=dt)
+
+        # Landed when close to the ground, or when a rock underneath has stopped the descent
+        still = abs(float(drone.data.qvel[drone.qvel_adr+2])) < 0.04 and tz <= floor
+        self._still_time = self._still_time + dt if still else 0.0
+        if dz <= floor + 0.08 or self._still_time > 0.6:
+            self._still_time = 0.0
+            drone._descent_z = None
             drone.state = "LANDED"
             drone.physics.clear_forces()
             drone._flush_traj()
@@ -146,6 +153,7 @@ class ObstacleAvoidanceBehavior(Behavior):
         else:
             # If trapped/no path, transition to hover
             drone.state = "HOVER"
+            drone.hold = None
             drone.path_blocked = False
             drone.shortest_path_coords = None
             drone._path_xy = None
@@ -171,6 +179,7 @@ class NavigationBehavior(Behavior):
         if drone.state == "TAKEOFF":
             if not drone.show_path and drone.target_pad is not None:
                 drone.state = "HOVER"
+                drone.hold = None
                 print("\n[NAV] Path line disappeared! Drone hovering in place.")
                 return
 
@@ -186,17 +195,28 @@ class NavigationBehavior(Behavior):
                     print(f"[NAV] Hover reached. Flying to {drone.target_pad}...")
                 else:
                     drone.state = "HOVER"
+                    drone.hold = None
                     print("[CTRL] Hover reached. Use keys to fly.")
 
         # ── HOVER ─────────────────────────────────────────────────────────
         elif drone.state == "HOVER":
-            tz = get_terrain_height(dx, dy) + drone.hover_height
-            drone.physics.apply_forces(dx, dy, tz, target_yaw=0.0, dt=dt)
+            hx, hy, height, yaw = drone.hover_hold()
+            # Glide to the hold point at walking pace instead of jumping to it
+            ex, ey = hx - dx, hy - dy
+            dist = math.sqrt(ex*ex + ey*ey)
+            tz = get_terrain_height(dx, dy) + height
+            if dist > 0.15:
+                speed = min(1.2, 2.5*dist)
+                drone.physics.apply_forces(hx, hy, tz, target_yaw=yaw, target_vx=ex/dist*speed,
+                                           target_vy=ey/dist*speed, dt=dt, mode="velocity")
+            else:
+                drone.physics.apply_forces(hx, hy, tz, target_yaw=yaw, dt=dt)
 
         # ── GOTO_TARGET (Path Following) ──────────────────────────────────
         elif drone.state == "GOTO_TARGET":
             if not drone.show_path:
                 drone.state = "HOVER"
+                drone.hold = None
                 print("\n[NAV] Path line disappeared! Drone hovering in place.")
                 return
 
@@ -231,6 +251,7 @@ class NavigationBehavior(Behavior):
                     print(f"\n[NAV] Arrived at {drone.target_pad}. Initiating landing...")
                     drone.state = "AUTOLAND"
                     drone.land_state = "DESCENDING"
+                    drone._descent_z = None
                     drone.land_pad_name = drone.target_pad
                     drone.land_pad_pos = drone.target_pos
                     drone.log_event("PAD_ARRIVED", drone.target_pad, tpx, tpy)
@@ -243,11 +264,11 @@ class NavigationBehavior(Behavior):
             lt = drone._get_pad_terrain(lx, ly)
 
             if drone.land_state == "DESCENDING":
-                tz = lt + drone.resting_height
+                tz = drone.descend_towards(lt + drone.resting_height, dt)
                 drone.physics.apply_forces(lx, ly, tz, target_yaw=0.0, dt=dt)
                 if dz <= lt + drone.resting_height + 0.06:
                     drone.land_state = "WAITING"
-                    drone.land_start_time = time.time()
+                    drone.land_start_time = drone.data.time
                     drone.current_pad = drone.land_pad_name
                     drone.log_event("TOUCHDOWN", drone.land_pad_name, lx, ly, dz)
                     print(f"[LAND] Landed on {drone.land_pad_name}. Waiting 2 s...")
@@ -255,7 +276,7 @@ class NavigationBehavior(Behavior):
             elif drone.land_state == "WAITING":
                 tz = lt + drone.resting_height
                 drone.physics.apply_forces(lx, ly, tz, target_yaw=0.0, dt=dt)
-                if time.time() - drone.land_start_time >= 2.0:
+                if drone.data.time - drone.land_start_time >= 2.0:
                     drone.state = "LANDED"
                     drone.physics.clear_forces()
                     drone._flush_traj()
@@ -293,6 +314,7 @@ class TerrainScanningBehavior(Behavior):
         
         if drone.scan_accumulated_yaw >= 2.0 * math.pi:
             drone.state = "HOVER"
+            drone.hold = None
             drone.scan_accumulated_yaw = 0.0
             drone.log_event("SCAN_COMPLETE")
             print("[SCAN] 360° scan complete! Terrain scanner mapping finished.")

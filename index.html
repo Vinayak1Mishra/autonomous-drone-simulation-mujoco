@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Neon Grid Drone: autonomous drone simulation</title>
+  <meta name="description" content="Fly an autonomous drone in your browser. Real MuJoCo physics, terrain scanning, A* route planning, live replanning and sensor filtering." />
+  <meta property="og:title" content="Neon Grid Drone" />
+  <meta property="og:description" content="Fly an autonomous drone in your browser, with real MuJoCo physics." />
+  <meta name="theme-color" content="#1d1b3a" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>Neon Grid Drone</h1>
+      <p id="mode" aria-live="polite">Loading</p>
+      <nav>
+        <button type="button" data-action="guide">How to fly</button>
+        <button type="button" data-action="about">About the project</button>
+      </nav>
+    </header>
+
+    <main id="stage">
+      <canvas id="scene" aria-label="3D view of the drone and arena"></canvas>
+      <p id="advice" role="status"></p>
+      <ul id="toasts" aria-live="polite"></ul>
+      <dl id="telemetry"></dl>
+    </main>
+
+    <aside id="controls" aria-label="Controls"></aside>
+    <aside id="instruments" aria-label="Instruments">
+      <section id="map-panel">
+        <h2>Discovered map <span id="explored"></span></h2>
+        <canvas id="map" aria-label="Map of the discovered ground. Click a pad to plan a route."></canvas>
+        <p class="legend"><i style="--c:#8b8ba5"></i>unknown <i style="--c:#f7f8fc"></i>clear <i style="--c:#c43e48"></i>blocked <i style="--c:#e6007a"></i>dropped</p>
+        <p id="plan"></p>
+      </section>
+      <section id="stack-panel">
+        <h2>Who is flying</h2>
+        <ol id="stack"></ol>
+      </section>
+      <section id="sensor-panel">
+        <h2>Altitude sensor</h2>
+        <canvas id="chart" aria-label="Altitude over the last 20 seconds"></canvas>
+        <p class="legend"><i style="--c:#c43e48"></i>barometer <i style="--c:#2fb4e6"></i>Kalman <i style="--c:#1d1b3a"></i>true</p>
+        <table id="accuracy"><thead><tr><th>Average error</th><th>Raw</th><th>EMA</th><th>Comp.</th><th>Kalman</th></tr></thead><tbody></tbody></table>
+      </section>
+      <section id="log-panel">
+        <h2>Flight data</h2>
+        <div class="row">
+          <button type="button" data-action="save-flight">Save flight path</button>
+          <button type="button" data-action="save-events">Save events</button>
+          <button type="button" data-action="save-map">Save map</button>
+        </div>
+      </section>
+    </aside>
+    <div id="tabs" role="group" aria-label="Panel"><button type="button" data-tab="controls">Controls</button><button type="button" data-tab="map">Map</button><button type="button" data-tab="data">Data</button></div>
+  </div>
+
+  <div id="welcome">
+    <div class="welcome-card">
+      <h2>Fly an autonomous drone</h2>
+      <p>It maps ground it has never seen, plans its own routes, and finds a new way when something blocks it. The physics is the real MuJoCo engine, running in your browser.</p>
+      <div id="loading"><progress max="100" value="0" aria-label="Loading"></progress><span>Loading the simulator</span></div>
+      <div id="start" hidden>
+        <button type="button" class="primary" data-action="demo">Watch the demo</button>
+        <button type="button" data-action="fly">Fly it yourself</button>
+      </div>
+      <p class="note" id="welcome-note">The demo takes about half a minute. You can take over at any moment by pressing a key.</p>
+    </div>
+  </div>
+
+  <dialog id="guide">
+    <form method="dialog"><h2>How to fly</h2><button aria-label="Close">Close</button></form>
+    <div class="columns">
+      <section>
+        <h3>First flight</h3>
+        <ol>
+          <li>Press <kbd>L</kbd>. The drone climbs to 1.5 m and hovers.</li>
+          <li>Press <kbd>C</kbd>. It turns once and maps the ground around it.</li>
+          <li>Press <kbd>2</kbd>. A yellow route to Pad 2 appears.</li>
+          <li>Press <kbd>S</kbd>. The route turns green and the drone flies it.</li>
+          <li>Press <kbd>O</kbd> on the way. An obstacle lands on the route and the drone plans around it.</li>
+          <li>It lands by itself. Press <kbd>H</kbd>, then <kbd>S</kbd>, to come home.</li>
+        </ol>
+        <h3>On a phone or tablet</h3>
+        <p>Every key is also a button. Hold the arrow buttons to move. Drag the 3D view to look around, pinch to zoom.</p>
+      </section>
+      <section>
+        <h3>All keys</h3>
+        <table id="key-table"><tbody></tbody></table>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="about">
+    <form method="dialog"><h2>About the project</h2><button aria-label="Close">Close</button></form>
+    <div class="prose">
+      <p>The goal: a drone that can cross rough, unknown ground on its own, build a map as it goes, and stay safe when the world changes.</p>
+      <h3>How each part works</h3>
+      <dl>
+        <dt>Physics</dt><dd>The same <code>scene.xml</code> runs in MuJoCo on the desktop and here, at 200 steps a second. The controller only applies forces and torques. It never sets the drone's position.</dd>
+        <dt>Mapping</dt><dd>A forward sensor sees 2.5 m across a 90° cone. Ground it has not seen stays unknown, and planners treat unknown ground as clear until proven otherwise.</dd>
+        <dt>Planning</dt><dd>A* and Dijkstra search a 160 × 160 map. They find routes of equal cost, but A* looks at far fewer cells. Press <kbd>P</kbd> to switch and compare the numbers under the map.</dd>
+        <dt>Replanning</dt><dd>The route is checked against the map 50 times a second. When something blocks it, a new route starts from where the drone is, without stopping the mission.</dd>
+        <dt>Behaviours</dt><dd>Six behaviours compete for control in priority order. The highest one that wants control gets it, so the kill switch always wins.</dd>
+        <dt>Sensors</dt><dd>GPS, IMU, barometer and rangefinders have realistic noise. Moving-average, complementary and Kalman filters clean them up, and the Average error table compares the results live.</dd>
+      </dl>
+      <h3>Results from the project report</h3>
+      <figure><img loading="lazy" src="/docs/benchmark_comparison.png" alt="Charts comparing A* and Dijkstra over nine routes" /><figcaption>A* against Dijkstra on nine routes, measured in the desktop version.</figcaption></figure>
+      <figure><img loading="lazy" src="/docs/sensor_filtering_analysis.png" alt="Six charts comparing sensor filters" /><figcaption>Filter comparison from a recorded desktop flight.</figcaption></figure>
+      <p><a href="/docs/project_report.pdf" target="_blank" rel="noopener">Read the project report (PDF)</a><br /><a href="/docs/drone_operations_manual.pdf" target="_blank" rel="noopener">Read the desktop operations manual (PDF)</a></p>
+    </div>
+  </dialog>
+
+  <noscript>This simulation needs JavaScript. Turn it on in your browser settings and reload.</noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -28,6 +28,9 @@ class TerrainScanner:
         self.discovered_grid = np.full((grid_size, grid_size), -1, dtype=np.int8)
         self.explored_mask = np.zeros((grid_size, grid_size), dtype=bool)
         
+        # World coordinates of every column / row, so scans can be done on whole arrays at once
+        self._axis = np.linspace(-8.0, 8.0, grid_size)
+
         # Pre-reveal landing spots so the drone always starts with clear local landing/takeoff zones
         self._reveal_landing_pads()
 
@@ -70,25 +73,19 @@ class TerrainScanner:
         g_min_x, g_min_y = self._world_to_grid(drone_x - self.sensor_radius, drone_y - self.sensor_radius)
         g_max_x, g_max_y = self._world_to_grid(drone_x + self.sensor_radius, drone_y + self.sensor_radius)
         
-        for gy in range(min(g_min_y, g_max_y), max(g_min_y, g_max_y) + 1):
-            for gx in range(min(g_min_x, g_max_x), max(g_min_x, g_max_x) + 1):
-                wx, wy = self._grid_to_world(gx, gy)
-                dist = math.sqrt((wx - drone_x)**2 + (wy - drone_y)**2)
-                
-                if dist <= self.sensor_radius:
-                    if self.sensor_type == "directional":
-                        # Ray-angle alignment check matching front-facing sensor
-                        angle = math.atan2(wy - drone_y, wx - drone_x)
-                        diff = angle - drone_yaw
-                        # Normalize to [-pi, pi]
-                        diff = (diff + math.pi) % (2.0 * math.pi) - math.pi
-                        if abs(diff) <= self.fov_rad / 2.0:
-                            self.explored_mask[gy, gx] = True
-                            self.discovered_grid[gy, gx] = self.ground_truth_grid[gy, gx]
-                    else:
-                        # Omnidirectional scanner
-                        self.explored_mask[gy, gx] = True
-                        self.discovered_grid[gy, gx] = self.ground_truth_grid[gy, gx]
+        # Same test as before for every cell in the window, done with numpy instead of nested
+        # loops so the scan keeps up with the 200 Hz physics.
+        rows = slice(min(g_min_y, g_max_y), max(g_min_y, g_max_y) + 1)
+        cols = slice(min(g_min_x, g_max_x), max(g_min_x, g_max_x) + 1)
+        dx = self._axis[cols][None, :] - drone_x
+        dy = self._axis[rows][:, None] - drone_y
+        visible = dx*dx + dy*dy <= self.sensor_radius**2
+        if self.sensor_type == "directional":
+            diff = np.arctan2(dy, dx) - drone_yaw
+            diff = (diff + math.pi) % (2.0 * math.pi) - math.pi
+            visible &= np.abs(diff) <= self.fov_rad / 2.0
+        self.explored_mask[rows, cols] |= visible
+        self.discovered_grid[rows, cols][visible] = self.ground_truth_grid[rows, cols][visible]
 
     def get_planning_grid(self):
         """
