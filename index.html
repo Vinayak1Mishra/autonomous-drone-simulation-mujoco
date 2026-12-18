@@ -7,7 +7,7 @@
   <meta name="description" content="Fly an autonomous drone in your browser. Real MuJoCo physics, terrain scanning, A* route planning, live replanning and sensor filtering." />
   <meta property="og:title" content="Neon Grid Drone" />
   <meta property="og:description" content="Fly an autonomous drone in your browser, with real MuJoCo physics." />
-  <meta name="theme-color" content="#1d1b3a" />
+  <meta name="theme-color" content="#060c18" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 </head>
 <body>
@@ -33,7 +33,7 @@
       <section id="map-panel">
         <h2>Discovered map <span id="explored"></span></h2>
         <canvas id="map" aria-label="Map of the discovered ground. Click a pad to plan a route."></canvas>
-        <p class="legend"><i style="--c:#8b8ba5"></i>unknown <i style="--c:#f7f8fc"></i>clear <i style="--c:#c43e48"></i>blocked <i style="--c:#e6007a"></i>dropped</p>
+        <p class="legend"><i style="--c:#19212e"></i>unknown <i style="--c:#0a4262"></i>clear <i style="--c:#e64646"></i>blocked <i style="--c:#ff3fd0"></i>dropped</p>
         <p id="plan"></p>
       </section>
       <section id="stack-panel">
@@ -43,7 +43,7 @@
       <section id="sensor-panel">
         <h2>Altitude sensor</h2>
         <canvas id="chart" aria-label="Altitude over the last 20 seconds"></canvas>
-        <p class="legend"><i style="--c:#c43e48"></i>barometer <i style="--c:#2fb4e6"></i>Kalman <i style="--c:#1d1b3a"></i>true</p>
+        <p class="legend"><i style="--c:#ff5a5a"></i>barometer <i style="--c:#00a8ff"></i>Kalman <i style="--c:#ffffff"></i>true</p>
         <table id="accuracy"><thead><tr><th>Average error</th><th>Raw</th><th>EMA</th><th>Comp.</th><th>Kalman</th></tr></thead><tbody></tbody></table>
       </section>
       <section id="log-panel">
@@ -61,13 +61,13 @@
   <div id="welcome">
     <div class="welcome-card">
       <h2>Fly an autonomous drone</h2>
-      <p>It maps ground it has never seen, plans its own routes, and finds a new way when something blocks it. The physics is the real MuJoCo engine, running in your browser.</p>
+      <p>It maps ground it has never seen, plans its own routes, and finds a new way when something blocks it. A trained neural network can fly it too. The physics is the real MuJoCo engine, running in your browser.</p>
       <div id="loading"><progress max="100" value="0" aria-label="Loading"></progress><span>Loading the simulator</span></div>
       <div id="start" hidden>
         <button type="button" class="primary" data-action="demo">Watch the demo</button>
         <button type="button" data-action="fly">Fly it yourself</button>
       </div>
-      <p class="note" id="welcome-note">The demo takes about half a minute. You can take over at any moment by pressing a key.</p>
+      <p class="note" id="welcome-note">The demo takes about a minute. You can take over at any moment by pressing a key.</p>
     </div>
   </div>
 
@@ -82,7 +82,7 @@
           <li>Press <kbd>2</kbd>. A yellow route to Pad 2 appears.</li>
           <li>Press <kbd>S</kbd>. The route turns green and the drone flies it.</li>
           <li>Press <kbd>O</kbd> on the way. An obstacle lands on the route and the drone plans around it.</li>
-          <li>It lands by itself. Press <kbd>H</kbd>, then <kbd>S</kbd>, to come home.</li>
+          <li>It lands by itself. Press <kbd>B</kbd>, <kbd>H</kbd>, then <kbd>S</kbd>, and the neural network flies home.</li>
         </ol>
         <h3>On a phone or tablet</h3>
         <p>Every key is also a button. Hold the arrow buttons to move. Drag the 3D view to look around, pinch to zoom.</p>
@@ -102,13 +102,16 @@
       <dl>
         <dt>Physics</dt><dd>The same <code>scene.xml</code> runs in MuJoCo on the desktop and here, at 200 steps a second. The controller only applies forces and torques. It never sets the drone's position.</dd>
         <dt>Mapping</dt><dd>A forward sensor sees 2.5 m across a 90° cone. Ground it has not seen stays unknown, and planners treat unknown ground as clear until proven otherwise.</dd>
-        <dt>Planning</dt><dd>A* and Dijkstra search a 160 × 160 map. They find routes of equal cost, but A* looks at far fewer cells. Press <kbd>P</kbd> to switch and compare the numbers under the map.</dd>
+        <dt>Planning</dt><dd>A* and Dijkstra search a 160 × 160 map. They find routes of equal cost, but A* looks at fewer cells. Press <kbd>P</kbd> to switch and compare the numbers under the map.</dd>
+        <dt>Neural pilot</dt><dd>Press <kbd>B</kbd> and a trained neural network does the steering. A* still picks the way, but the network chooses every turn from what the scanner has found, once for each 14 cm flown. It learned by imitating a planner that knows the whole map. A safety check keeps it away from known obstacles, and if it gets stuck, the drone goes back to following the A* route.</dd>
         <dt>Replanning</dt><dd>The route is checked against the map 50 times a second. When something blocks it, a new route starts from where the drone is, without stopping the mission.</dd>
-        <dt>Behaviours</dt><dd>Six behaviours compete for control in priority order. The highest one that wants control gets it, so the kill switch always wins.</dd>
+        <dt>Behaviours</dt><dd>Seven behaviours compete for control in priority order. The highest one that wants control gets it, so the kill switch always wins.</dd>
         <dt>Sensors</dt><dd>GPS, IMU, barometer and rangefinders have realistic noise. Moving-average, complementary and Kalman filters clean them up, and the Average error table compares the results live.</dd>
       </dl>
-      <h3>Results from the project report</h3>
-      <figure><img loading="lazy" src="/docs/benchmark_comparison.png" alt="Charts comparing A* and Dijkstra over nine routes" /><figcaption>A* against Dijkstra on nine routes, measured in the desktop version.</figcaption></figure>
+      <h3>Results</h3>
+      <p id="ml-results"></p>
+      <figure><img loading="lazy" src="/docs/training_curve.png" alt="Training progress of the neural pilot, and its score against flying straight" /><figcaption>The neural pilot learning, and its score on arenas it had never seen.</figcaption></figure>
+      <figure><img loading="lazy" src="/docs/benchmark_comparison.png" alt="Charts comparing A* and Dijkstra over nine routes" /><figcaption>A* against Dijkstra on nine routes of the full map.</figcaption></figure>
       <figure><img loading="lazy" src="/docs/sensor_filtering_analysis.png" alt="Six charts comparing sensor filters" /><figcaption>Filter comparison from a recorded desktop flight.</figcaption></figure>
       <p><a href="/docs/project_report.pdf" target="_blank" rel="noopener">Read the project report (PDF)</a><br /><a href="/docs/drone_operations_manual.pdf" target="_blank" rel="noopener">Read the desktop operations manual (PDF)</a></p>
     </div>

@@ -1,21 +1,13 @@
-import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PADS, type PadName } from '../src/sim/config';
-import { MujocoWorld } from '../src/sim/MujocoWorld';
 import { NO_INPUT } from '../src/sim/DroneAutopilot';
 import { OCCUPIED, OccupancyGrid } from '../src/sim/OccupancyGrid';
 import { AStarPlanner, DijkstraPlanner } from '../src/sim/PathPlanner';
-import { Simulation } from '../src/sim/Simulation';
-
-/** Small seeded generator, so every run of the tests is identical. */
-function seeded(seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+import { NeuralPilot, type PilotWeights } from '../src/sim/ml/NeuralPilot';
+import weights from '../src/sim/ml/neural-pilot.json';
+import type { Simulation } from '../src/sim/Simulation';
+import { createSimulation } from './helpers';
+import fixture from './neural-fixture.json';
 
 let sim: Simulation;
 const ap = () => sim.autopilot;
@@ -34,8 +26,7 @@ const reach = (mode: string, seconds = 60) => expect(run(seconds, () => ap().mod
 const flyTo = (pad: PadName) => { ap().cmdGoto(pad); ap().cmdToggleRoute(); reach('LANDED'); };
 
 beforeAll(async () => {
-  const files = Object.fromEntries(['scene.xml', 'grid_pattern.png', 'rough_terrain_heightmap.png'].map((f) => [f, new Uint8Array(readFileSync(`public/sim/${f}`))]));
-  sim = new Simulation(await MujocoWorld.load(files), seeded(7));
+  sim = await createSimulation(7);
 });
 beforeEach(() => { sim.reset(); maxTilt = 0; });
 
@@ -205,6 +196,30 @@ describe('sensors', () => {
   });
 });
 
+describe('neural pilot', () => {
+  it('gives the same answers as the Python model it was trained as', () => {
+    const pilot = new NeuralPilot(weights as PilotWeights);
+    fixture.inputs.forEach((input, i) => pilot.forward(input).forEach((v, j) => expect(v).toBeCloseTo(fixture.outputs[i][j], 3)));
+  });
+  it('flies a route and avoids an obstacle dropped in front of it', () => {
+    ap().cmdTogglePilot();
+    ap().cmdGoto('Pad 2'); ap().cmdToggleRoute(); reach('GOTO_TARGET'); run(2);
+    expect(ap().neuralLeg).toBe(true);
+    ap().cmdSpawnObstacle();
+    const [o] = ap().obstacles.active;
+    let nearest = Infinity;
+    run(60, () => { nearest = Math.min(nearest, Math.hypot(ap().state.x - o.x, ap().state.y - o.y)); return ap().mode === 'LANDED'; });
+    expect(ap().currentPad).toBe('Pad 2');
+    expect(nearest).toBeGreaterThan(o.radius);
+  });
+  it('gives way to the visitor', () => {
+    ap().cmdTogglePilot(); ap().cmdGoto('Pad 2'); ap().cmdToggleRoute(); reach('GOTO_TARGET'); run(1);
+    ap().setInput({ ...NO_INPUT, left: 1 });
+    expect(ap().mode).toBe('MANUAL');
+    expect(ap().neuralLeg).toBe(false);
+  });
+});
+
 describe('demo', () => {
   it('runs from take-off to landing at home', () => {
     sim.startDemo();
@@ -212,6 +227,5 @@ describe('demo', () => {
     expect(ap().mode).toBe('LANDED');
     expect(ap().currentPad).toBe('Home');
     for (const e of ['SCAN_COMPLETE', 'OBSTACLE', 'REPLAN_SUCCESS', 'TOUCHDOWN', 'DEMO_COMPLETE']) expect(events()).toContain(e);
-    console.log('demo seconds', sim.world.time.toFixed(1), 'replans', ap().replans, 'alt rmse', sim.sensors.altitudeError.raw.rmse.toFixed(3), sim.sensors.altitudeError.ema.rmse.toFixed(3), sim.sensors.altitudeError.complementary.rmse.toFixed(3), sim.sensors.altitudeError.kalman.rmse.toFixed(3), 'occupied', ap().truth.count(OCCUPIED));
   });
 });

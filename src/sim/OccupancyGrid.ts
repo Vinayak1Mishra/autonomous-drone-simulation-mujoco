@@ -5,6 +5,9 @@ export const UNKNOWN = -1;
 export const FREE = 0;
 export const OCCUPIED = 1;
 
+/** Rocks are mapped a little larger than they are, because the drone has width too. */
+const ROCK_MARGIN = 0.1;
+
 export interface Cell { gx: number; gy: number }
 
 /** 160 x 160 map of the arena. Each cell is unknown, free or occupied. */
@@ -63,7 +66,7 @@ export class OccupancyGrid {
       const name = world.bodyName(b);
       if (!name.startsWith('rock_') && !name.startsWith('dyn_')) continue;
       const g = model.body_geomadr[b];
-      const radius = Math.max(model.geom_size[g * 3], model.geom_size[g * 3 + 1]) * 1.15;
+      const radius = Math.max(model.geom_size[g * 3], model.geom_size[g * 3 + 1]) * 1.15 + ROCK_MARGIN;
       OccupancyGrid.forEachInCircle(model.body_pos[b * 3], model.body_pos[b * 3 + 1], radius, (gx, gy, x, y) => {
         if (!OccupancyGrid.isPad(x, y)) grid.set(gx, gy, OCCUPIED);
       });

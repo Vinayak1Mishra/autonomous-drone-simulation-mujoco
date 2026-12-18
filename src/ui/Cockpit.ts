@@ -2,6 +2,8 @@ import type { PadName } from '../sim/config';
 import type { FlightEvent } from '../sim/FlightRecorder';
 import type { FlightMode } from '../sim/DroneAutopilot';
 import type { Simulation } from '../sim/Simulation';
+import mujoco from '../../ml/mujoco-results.json';
+import training from '../../ml/results.json';
 import { AltitudeChart } from '../view/AltitudeChart';
 import { MiniMap } from '../view/MiniMap';
 import type { SceneView } from '../view/SceneView';
@@ -47,6 +49,7 @@ export class Cockpit {
     view.onCameraChange = () => this.refresh();
     document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => b.addEventListener('click', () => this.openTab(b.dataset.tab!)));
     this.openTab('controls');
+    this.showResults();
     this.refresh();
   }
 
@@ -79,7 +82,11 @@ export class Cockpit {
 
     $('#explored').textContent = `${Math.round(drone.scanner.exploredFraction * 100)}% seen`;
     const { lastPlan: a, comparison: b } = drone;
-    $('#plan').textContent = a && b && a.path
+    const n = drone.neuralStats;
+    const offGoal = drone.decision ? Math.round((Math.abs(Math.atan2(Math.sin(drone.decision.heading - drone.decision.goalBearing), Math.cos(drone.decision.heading - drone.decision.goalBearing))) * 180) / Math.PI) : 0;
+    $('#plan').textContent = drone.neuralLeg
+      ? `Neural network steering ${offGoal}° off the straight line. ${n.decisions} decisions, ${n.corrections} adjusted by the safety check.`
+      : a && b && a.path
       ? `${a.planner} checked ${a.expanded.toLocaleString('en')} cells. ${b.planner} would check ${b.expanded.toLocaleString('en')} for the same route cost.`
       : `Planner: ${drone.planner.name}. Plan a route to see how much of the map it searches.`;
 
@@ -100,6 +107,7 @@ export class Cockpit {
 
     this.status('KeyR', drone.obstacles.randomSpawning ? 'on' : 'off');
     this.status('KeyP', drone.planner.name);
+    this.status('KeyB', drone.pilot === 'neural' ? 'Neural' : 'Route');
     this.status('KeyV', this.view.cameraMode);
     this.map.draw(drone);
     this.chart.draw(sensors.history);
@@ -129,6 +137,7 @@ export class Cockpit {
       case 'KeyO': return drone.cmdSpawnObstacle();
       case 'KeyR': return drone.cmdToggleRandomObstacles();
       case 'KeyP': return drone.cmdTogglePlanner();
+      case 'KeyB': return drone.cmdTogglePilot();
       case 'KeyV': return this.view.nextCamera();
       case 'KeyN': return this.startDemo();
       case 'KeyT':
@@ -164,9 +173,18 @@ export class Cockpit {
     this.refresh();
   }
 
+  /** Numbers on the About page come straight from the evaluation files, so they cannot go stale. */
+  private showResults(): void {
+    const percent = (v: number) => `${(v * 100).toFixed(1)}%`;
+    const { neural, route } = mujoco;
+    $('#ml-results').textContent = `The network has ${training.parameters.toLocaleString('en')} parameters and learned from ${training.training_samples.toLocaleString('en')} decisions on random arenas, never on this one. `
+      + `On ${training.test_flights} unseen arenas it finished ${percent(training.neural.success)} of flights with no route to guide it, against ${percent(training.straight_line.success)} for flying straight with the same safety check. `
+      + `In this arena, with an obstacle dropped on every route, it reached the pad on ${neural.arrived} of ${neural.routes} routes, and got stuck and handed back to A* on ${neural.routesWithAStarTakeover}. Following the A* route alone reached ${route.arrived} of ${route.routes}. Neither passed over an obstacle.`;
+  }
+
   private buildControls(): void {
     $('#controls').innerHTML = KEY_GROUPS.map((g) => `<section class="${g.layout}"><h2>${g.title}</h2><div>${g.keys.map((key) =>
-      `<button type="button" data-key="${key.code}" title="${key.help}" aria-label="${key.label}"><kbd>${key.cap}</kbd><span>${key.label}</span>${['KeyR', 'KeyP', 'KeyV'].includes(key.code) ? '<em class="status"></em>' : ''}</button>`).join('')}</div></section>`).join('');
+      `<button type="button" data-key="${key.code}" title="${key.help}" aria-label="${key.label}"><kbd>${key.cap}</kbd><span>${key.label}</span>${['KeyR', 'KeyP', 'KeyB', 'KeyV'].includes(key.code) ? '<em class="status"></em>' : ''}</button>`).join('')}</div></section>`).join('');
     $('#key-table tbody').innerHTML = KEY_GROUPS.flatMap((g) => g.keys).map((key) => `<tr><td><kbd>${key.cap}</kbd></td><td>${key.help}</td></tr>`).join('');
   }
 

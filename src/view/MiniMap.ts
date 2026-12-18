@@ -33,11 +33,11 @@ export class MiniMap {
     c.drawImage(this.cells, 0, 0, size, size);
 
     for (const o of drone.obstacles.active) {
-      c.fillStyle = '#e6007a';
+      c.fillStyle = '#ff3fd0';
       c.beginPath(); c.arc(px(o.x), py(o.y), o.radius * s, 0, 7); c.fill();
     }
     if (drone.path.length > 1) {
-      c.strokeStyle = drone.routeActive ? '#00a457' : '#c98f00';
+      c.strokeStyle = drone.neuralLeg ? 'rgba(43,255,136,.35)' : drone.routeActive ? '#2bff88' : '#ffc400';
       c.lineWidth = 0.16 * s;
       c.lineJoin = 'round';
       c.beginPath();
@@ -47,22 +47,38 @@ export class MiniMap {
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     for (const pad of PADS) {
-      c.fillStyle = drone.targetPad === pad.name ? '#ffc400' : '#1d1b3a';
+      c.fillStyle = drone.targetPad === pad.name ? '#ffc400' : '#00d8f0';
       c.beginPath(); c.arc(px(pad.x), py(pad.y), 0.62 * s, 0, 7); c.fill();
-      c.fillStyle = drone.targetPad === pad.name ? '#1d1b3a' : '#ffffff';
+      c.fillStyle = drone.targetPad === pad.name ? '#04101c' : '#04101c';
       c.font = `700 ${0.8 * s}px B612, sans-serif`;
       c.fillText(pad.key, px(pad.x), py(pad.y) + 0.05 * s);
     }
     const { x, y, yaw } = drone.state;
+    const d = drone.decision;
+    if (d) {
+      // What the network sees: free distance in every direction, and the way it chose.
+      const n = d.ranges.length;
+      c.strokeStyle = 'rgba(255,196,0,.55)';
+      c.lineWidth = 0.05 * s;
+      c.beginPath();
+      d.ranges.forEach((r, i) => {
+        const a = d.goalBearing + (2 * Math.PI * i) / n;
+        c.moveTo(px(x), py(y)); c.lineTo(px(x + Math.cos(a) * r * 2.5), py(y + Math.sin(a) * r * 2.5));
+      });
+      c.stroke();
+      c.strokeStyle = '#ffc400';
+      c.lineWidth = 0.2 * s;
+      c.beginPath(); c.moveTo(px(x), py(y)); c.lineTo(px(x + Math.cos(d.heading) * 1.6), py(y + Math.sin(d.heading) * 1.6)); c.stroke();
+    }
     c.save();
     c.translate(px(x), py(y));
     c.rotate(-yaw);
     if (drone.airborne) {
-      c.fillStyle = 'rgba(0,150,200,.3)';
+      c.fillStyle = 'rgba(0,220,255,.28)';
       c.beginPath(); c.moveTo(0, 0); c.arc(0, 0, SENSOR.radius * s, -SENSOR.fov / 2, SENSOR.fov / 2); c.fill();
     }
-    c.fillStyle = '#0078d4';
-    c.strokeStyle = '#fff';
+    c.fillStyle = '#ffffff';
+    c.strokeStyle = '#04101c';
     c.lineWidth = 0.1 * s;
     c.beginPath(); c.moveTo(0.62 * s, 0); c.lineTo(-0.42 * s, 0.42 * s); c.lineTo(-0.2 * s, 0); c.lineTo(-0.42 * s, -0.42 * s); c.closePath(); c.fill(); c.stroke();
     c.restore();
@@ -73,7 +89,7 @@ export class MiniMap {
     this.drawn = { scanner, version: scanner.version };
     const context = this.cells.getContext('2d')!;
     const image = context.createImageData(GRID_SIZE, GRID_SIZE);
-    const colors: Record<string, [number, number, number]> = { '-1': [139, 139, 165], '0': [247, 248, 252], '1': [196, 62, 72] };
+    const colors: Record<string, [number, number, number]> = { '-1': [25, 33, 46], '0': [10, 66, 98], '1': [230, 70, 70] };
     for (let gy = 0; gy < GRID_SIZE; gy++) {
       for (let gx = 0; gx < GRID_SIZE; gx++) {
         const i = ((GRID_SIZE - 1 - gy) * GRID_SIZE + gx) * 4;

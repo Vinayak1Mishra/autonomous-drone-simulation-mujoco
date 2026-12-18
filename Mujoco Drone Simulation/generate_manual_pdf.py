@@ -269,6 +269,10 @@ def build_manual():
          "Clears all path data, resets to LANDED. The drone will fall under gravity."],
         ["P", "Toggle Algorithm", "Any",
          "Switches the pathfinder between A* and Dijkstra. The change applies to the next path calculation."],
+        ["Arrows", "Manual Move", "Hovering", "Moves the hover point 0.5 m per press, relative to the heading."],
+        ["PgUp / PgDn", "Climb / Descend", "Hovering", "Changes the height by 0.25 m per press (0.4 to 4 m)."],
+        [", and .", "Turn", "Hovering", "Turns left or right by 30 degrees per press."],
+        ["Space", "Stop", "Airborne", "Cancels everything and hovers in place."],
         ["R", "Toggle Random Spawning", "Any",
          "Enables/disables periodic random obstacle spawning every 12 seconds. "
          "If the drone is flying, obstacles are spawned in front of it on the path."],

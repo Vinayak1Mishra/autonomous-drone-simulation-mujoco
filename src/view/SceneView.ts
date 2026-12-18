@@ -11,8 +11,8 @@ export const CAMERA_MODES: CameraMode[] = ['Chase', 'Orbit', 'Top', 'Onboard'];
 const GEOM = { hfield: 1, sphere: 2, ellipsoid: 4, cylinder: 5, box: 6 } as const;
 
 const TRAIL_POINTS = 700;
-/** Shared by the fog and the sky, so the desert fades out without a visible edge. */
-const HORIZON = new THREE.Color('#a8707f');
+/** Shared by the fog and the sky, so the ground fades out without a visible edge. */
+const HORIZON = new THREE.Color('#03060d');
 const UP = new THREE.Vector3(0, 0, 1);
 
 interface MovingGeom { geom: number; mesh: THREE.Object3D }
@@ -33,7 +33,7 @@ export class SceneView {
   private readonly route = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: '#2bff88' }));
   private readonly trail: THREE.Line;
   private readonly beacon: THREE.Mesh;
-  private readonly sun = new THREE.DirectionalLight('#ffd9c2', 2.6);
+  private readonly sun = new THREE.DirectionalLight('#eaf2ff', 2.4);
   private readonly lookAt = new THREE.Vector3();
   private readonly matrix = new THREE.Matrix4();
   private drawnPath: unknown = null;
@@ -51,8 +51,8 @@ export class SceneView {
     this.renderer.toneMappingExposure = 1.15;
     this.camera.up.copy(UP);
 
-    this.scene.fog = new THREE.Fog(HORIZON, 9, 38);
-    this.scene.add(SceneView.sky(), new THREE.HemisphereLight('#b9b4ff', '#8a5f70', 2.1));
+    this.scene.fog = new THREE.Fog(HORIZON, 12, 34);
+    this.scene.add(SceneView.sky(), new THREE.HemisphereLight('#a9c8ff', '#26304a', 1.7));
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0006;
@@ -136,8 +136,8 @@ export class SceneView {
           float hash(vec3 p){ return fract(sin(dot(p, vec3(12.9, 78.2, 37.7))) * 43758.5); }
           void main(){
             float h = max(vDir.z, 0.0);
-            vec3 c = mix(uHorizon, vec3(0.075, 0.045, 0.13), smoothstep(0.02, 0.4, h));
-            c = mix(c, vec3(0.008, 0.007, 0.028), smoothstep(0.2, 0.8, h));
+            vec3 c = mix(uHorizon, vec3(0.004, 0.012, 0.035), smoothstep(0.02, 0.4, h));
+            c = mix(c, vec3(0.001, 0.002, 0.006), smoothstep(0.2, 0.8, h));
             float star = step(0.9975, hash(floor(normalize(vDir) * 170.0))) * smoothstep(0.15, 0.6, h);
             gl_FragColor = vec4(c + star * 0.7, 1.0);
             #include <tonemapping_fragment>
@@ -148,11 +148,11 @@ export class SceneView {
     return sky;
   }
 
-  /** Flat desert outside the arena, so the world does not end in a cliff. */
+  /** Flat ground outside the arena, so the world does not end in a cliff. */
   private static horizon(): THREE.Object3D {
     const shape = new THREE.Shape([[-70, -70], [70, -70], [70, 70], [-70, 70]].map(([a, b]) => new THREE.Vector2(a, b)));
     shape.holes.push(new THREE.Path([[-8, -8], [-8, 8], [8, 8], [8, -8]].map(([a, b]) => new THREE.Vector2(a, b))));
-    const ground = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshStandardMaterial({ color: '#7a5c74', roughness: 1 }));
+    const ground = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshStandardMaterial({ color: '#04070f', roughness: 1 }));
     ground.position.z = 0.02;
     return ground;
   }
@@ -206,7 +206,7 @@ export class SceneView {
     const emission = id >= 0 ? model.mat_emission[id] : 0;
     const color = new THREE.Color().setRGB(rgba[0], rgba[1], rgba[2], THREE.SRGBColorSpace);
     const isRock = (body.startsWith('rock_') || body.startsWith('dyn_')) && emission === 0;
-    if (isRock) color.set('#85727e');
+    if (isRock) color.set('#6d6560');
     return new THREE.MeshStandardMaterial({
       color, flatShading: isRock, roughness: isRock ? 1 : 0.45, metalness: isRock || emission ? 0 : 0.35,
       emissive: color, emissiveIntensity: emission * 0.75,
@@ -219,9 +219,9 @@ export class SceneView {
       const canvas = document.createElement('canvas');
       canvas.width = 256; canvas.height = 80;
       const c = canvas.getContext('2d')!;
-      c.fillStyle = '#e9eaf2';
+      c.fillStyle = '#04101c';
       c.beginPath(); c.roundRect(8, 8, 240, 64, 10); c.fill();
-      c.fillStyle = '#1d1b3a';
+      c.fillStyle = '#5ff0ff';
       c.font = '700 40px B612, sans-serif';
       c.textAlign = 'center'; c.textBaseline = 'middle';
       c.fillText(pad.name, 128, 43);

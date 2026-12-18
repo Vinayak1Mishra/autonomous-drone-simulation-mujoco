@@ -25,6 +25,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from reportlab.lib.pagesizes import letter
+import mujoco
+from simulate import build_ground_truth_grid, clearance_costs
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
     Image, PageBreak, HRFlowable, KeepTogether
@@ -39,6 +41,7 @@ from reportlab.lib.units import inch
 
 def run_dijkstra_bench(grid, start, goal):
     height, width = grid.shape
+    clearance = clearance_costs(grid).tolist()
     queue = [(0.0, start[0], start[1])]
     heapq.heapify(queue)
     dist = {start: 0.0};  parent = {}
@@ -55,9 +58,7 @@ def run_dijkstra_bench(grid, start, goal):
         for ddx, ddy, sc in dirs:
             nx, ny = cx+ddx, cy+ddy
             if 0 <= nx < width and 0 <= ny < height and grid[ny, nx] != 1:
-                near = any(0 <= nx+ox < width and 0 <= ny+oy < height and grid[ny+oy, nx+ox] == 1
-                           for ox in (-1,0,1) for oy in (-1,0,1))
-                nd = d + sc + (3.0 if near else 0.0)
+                nd = d + sc + clearance[ny][nx]
                 if nd < dist.get((nx, ny), 1e18):
                     dist[(nx, ny)] = nd;  parent[(nx, ny)] = (cx, cy)
                     heapq.heappush(queue, (nd, nx, ny))
@@ -70,6 +71,7 @@ def run_dijkstra_bench(grid, start, goal):
 
 def run_astar_bench(grid, start, goal):
     height, width = grid.shape
+    clearance = clearance_costs(grid).tolist()
     dirs = [(1,0,1.0),(-1,0,1.0),(0,1,1.0),(0,-1,1.0),
             (1,1,1.414),(1,-1,1.414),(-1,1,1.414),(-1,-1,1.414)]
     def heuristic(a, b):
@@ -92,9 +94,7 @@ def run_astar_bench(grid, start, goal):
             nx, ny = cx+ddx, cy+ddy;  nb = (nx, ny)
             if not (0 <= nx < width and 0 <= ny < height): continue
             if grid[ny, nx] == 1 or nb in closed: continue
-            near = any(0 <= nx+ox < width and 0 <= ny+oy < height and grid[ny+oy, nx+ox] == 1
-                       for ox in (-1,0,1) for oy in (-1,0,1))
-            tentative_g = g_score[cur] + sc + (3.0 if near else 0.0)
+            tentative_g = g_score[cur] + sc + clearance[ny][nx]
             if tentative_g < g_score.get(nb, 1e18):
                 g_score[nb] = tentative_g
                 f_score[nb] = tentative_g + heuristic(nb, goal)
@@ -239,12 +239,8 @@ def generate_report():
     print("[PDF] Generating comprehensive project report...")
 
     # ── Load Grid ──────────────────────────────────────────────
-    if not os.path.exists("map_data.json"):
-        print("[PDF] ERROR: map_data.json not found. Run simulation first.")
-        return
-    with open("map_data.json") as f:
-        mdata = json.load(f)
-    grid = np.array(mdata["grid"], dtype=np.int8)
+    # The benchmarks use the complete, true map (map_data.json only holds the discovered part)
+    grid = build_ground_truth_grid(mujoco.MjModel.from_xml_path("scene.xml"))
     gs = grid.shape[0]
 
     # ── Run Multi-Pair Benchmarks ──────────────────────────────
@@ -326,7 +322,8 @@ def generate_report():
         "10. State Estimation Filters — Comparative Analysis",
         "11. Experimental Results &amp; Discussion",
         "12. System Integration &amp; Workflow",
-        "13. Conclusion &amp; Future Work",
+        "13. Neural Pilot: Learning to Navigate by Imitation",
+        "14. Conclusion &amp; Future Work",
     ]
     for t in toc:
         S.append(Paragraph(t, BULLET))
@@ -356,6 +353,7 @@ def generate_report():
         "<b>4.</b> Design a modular subsumption architecture that cleanly separates behaviour priorities.",
         "<b>5.</b> Compare pathfinding algorithms (A* vs Dijkstra) with quantitative benchmarks.",
         "<b>6.</b> Simulate realistic sensor noise and evaluate multiple state estimation filters.",
+        "<b>7.</b> Train a neural network to navigate unknown ground and compare it with the classical planner.",
     ]
     for o in objectives:
         S.append(Paragraph(o, BULLET))
@@ -376,6 +374,7 @@ def generate_report():
         ["Terrain Scanner", "terrain_scanner.py", "Fog-of-war occupancy mapping with directional/omni sensor simulation."],
         ["Obstacle Manager", "dynamic_obstacles.py", "Runtime obstacle spawning, grid update, and FIFO recycling."],
         ["Path Planner", "run_astar / run_dijkstra", "8-connected grid search with obstacle inflation cost."],
+        ["Neural Pilot", "ml/ and the web version", "Imitation-learned network that steers from discovered obstacles only."],
         ["Sensor Suite", "sensor_simulation.py", "Virtual GPS, IMU, barometer, altimeter, front rangefinder with noise."],
         ["Filter Suite", "KalmanFilter1D, EMA, Comp.", "Kalman, EMA, and complementary state estimation filters."],
     ]
@@ -477,7 +476,7 @@ def generate_report():
     S.append(Paragraph("5. Pathfinding: A* vs Dijkstra — Comparative Analysis", H1))
     S.append(Paragraph(
         "Both algorithms operate on the same 8-connected occupancy grid with identical movement costs. "
-        "An obstacle inflation cost of +3.0 is added for cells adjacent to obstacles to maintain safe "
+        "An extra cost, falling from +14 beside an obstacle to +0.7 at 0.5 m, keeps routes at a safe "
         "clearance during navigation.", BODY))
 
     S.append(Paragraph("<b>5.1 Heuristic Design</b>", H2))
@@ -755,9 +754,49 @@ def generate_report():
     S.append(HR)
 
     # ════════════════════════════════════════════════════════════
-    #  13. Conclusion
+    #  13. Neural Pilot
     # ════════════════════════════════════════════════════════════
-    S.append(Paragraph("13. Conclusion &amp; Future Work", H1))
+    ml_dir = os.path.join("..", "ml")
+    ml = json.load(open(os.path.join(ml_dir, "results.json")))
+    real = json.load(open(os.path.join(ml_dir, "mujoco-results.json")))
+    S.append(Paragraph("13. Neural Pilot: Learning to Navigate by Imitation", H1))
+    S.append(Paragraph(
+        "The classical autopilot plans a route with A* and follows it exactly. The neural pilot replaces the "
+        "following part: for every 14 cm flown, a neural network looks at the obstacles discovered so far and "
+        "chooses the direction to fly.", BODY))
+    S.append(Paragraph("<b>13.1 Method</b>", H2))
+    for line in [
+        "<b>Inputs (67):</b> free distance in 48 directions on the discovered map, distance to the goal, the last heading, and a 16-direction memory of where the drone has been.",
+        f"<b>Network:</b> two hidden layers of 128 units (tanh), {ml['parameters']:,} parameters. The output is a direction relative to the goal.",
+        "<b>Teacher:</b> Dijkstra with the complete map. The student only sees what the scanner has found.",
+        f"<b>Training:</b> DAgger, {len(ml['history'])} rounds (round {ml['selected_round']} scored best on validation and was kept), {ml['training_samples']:,} labelled decisions on randomly generated arenas. "
+        "The real arena was never used for training.",
+        "<b>Safety:</b> a rule-based layer turns the chosen direction away from known obstacles. In MuJoCo, A* "
+        "also supplies a point 1.4 m ahead on the live route as the goal, and takes over if the drone stops making progress.",
+    ]:
+        S.append(Paragraph("• " + line, BULLET))
+    S.append(Paragraph("<b>13.2 Results on unseen random arenas</b>", H2))
+    rows = [["Pilot", "Arrived", "Path length vs teacher", "Steps over an obstacle"]]
+    for key, name in (("teacher", "Teacher (knows the whole map)"), ("neural", "Neural pilot"), ("straight_line", "Straight line + safety layer")):
+        q = ml[key]
+        rows.append([name, f"{q['success']*100:.1f}%", f"{q['path_length_vs_teacher']:.2f}×", f"{q['percent_of_steps_over_obstacles']:.1f}%"])
+    t = Table(rows, colWidths=[190, 80, 130, 120]);  t.setStyle(_ts());  S.append(t)
+    S.append(Paragraph(f"{ml['test_flights']} test flights. Here the network flies to the final goal alone, with no A* guide or fallback. An obstacle appears in front of the drone in 70% of flights.", BODY))
+    S.append(Image(os.path.join(ml_dir, "training_curve.png"), width=5.2*inch, height=2.6*inch))
+    S.append(Paragraph("<b>13.3 Results in MuJoCo, real arena</b>", H2))
+    rows = [["Pilot", "Arrived", "A* took over", "Passed over an obstacle", "Distance flown"]]
+    for key, name in (("route", "A* route"), ("neural", "Neural pilot")):
+        q = real[key]
+        rows.append([name, f"{q['arrived']} of {q['routes']}", str(q['routesWithAStarTakeover']) if key == "neural" else "n/a",
+                     f"{q['routesPassingOverAnObstacle']} of {q['routes']}", f"{q['metresFlown']:.0f} m"])
+    t = Table(rows, colWidths=[100, 90, 90, 130, 110]);  t.setStyle(_ts());  S.append(t)
+    S.append(Paragraph("Every pad-to-pad route, starting with an empty map, with one obstacle dropped in front of the drone. The arena was not used for training, but the look-ahead distance was chosen on it.", BODY))
+    S.append(HR)
+
+    # ════════════════════════════════════════════════════════════
+    #  14. Conclusion
+    # ════════════════════════════════════════════════════════════
+    S.append(Paragraph("14. Conclusion &amp; Future Work", H1))
     S.append(Paragraph(
         "This project successfully demonstrates a comprehensive autonomous drone simulation "
         "integrating terrain exploration, incremental mapping, dynamic replanning, and behaviour-based "
@@ -771,6 +810,8 @@ def generate_report():
         f"<b>5.</b> Comprehensive sensor noise simulation with three state estimation filters, "
         f"demonstrating the Kalman filter's superiority (<b>{sensor_metrics['Z_Kalman'][1]:.1f}%</b> altitude and "
         f"<b>{sensor_metrics['X_Kalman'][1]:.1f}%</b> position noise reduction).",
+        "<b>6.</b> A neural pilot trained by imitation learning (DAgger) that flies the drone from scanner data "
+        "alone, with a safety layer and an A* fallback.",
     ]
     for c in contributions:
         S.append(Paragraph(c, BULLET))
@@ -782,6 +823,7 @@ def generate_report():
         "• Additional pathfinding algorithms: BFS, DFS, RRT, RRT*.",
         "• True LiDAR point cloud integration using MuJoCo raycasting.",
         "• Multi-drone coordination and collision avoidance.",
+        "• Reinforcement learning to fine-tune the neural pilot beyond its teacher.",
         "• Machine learning-based obstacle classification.",
     ]
     for f in future:

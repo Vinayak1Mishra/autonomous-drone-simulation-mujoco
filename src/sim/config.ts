@@ -43,4 +43,11 @@ export const STEEP_TERRAIN = 0.22;
 
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
+/**
+ * Look before you fly: the scanner only sees forwards, so the drone slows down until its nose
+ * points where it is going. Returns the speed for a given direction of travel.
+ */
+export const cruiseSpeed = (yaw: number, heading: number) =>
+  FLIGHT.cruiseSpeed * clamp((Math.cos(heading - yaw) - 0.5) / 0.4, 0.06, 1);
+
 export const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));

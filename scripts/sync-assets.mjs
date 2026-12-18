@@ -17,5 +17,7 @@ if (!existsSync(source)) {
     mkdirSync(join(root, 'public', folder), { recursive: true });
     for (const name of names) copyFileSync(join(source, name), join(root, 'public', folder, name));
   }
+  const curve = join(root, 'ml', 'training_curve.png');
+  if (existsSync(curve)) copyFileSync(curve, join(root, 'public', 'docs', 'training_curve.png'));
   console.log('[sync] Scene and documents copied to /public');
 }

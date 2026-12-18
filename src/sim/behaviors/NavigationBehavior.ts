@@ -1,4 +1,4 @@
-import { FLIGHT, padByName } from '../config';
+import { FLIGHT, cruiseSpeed, padByName } from '../config';
 import type { DroneAutopilot } from '../DroneAutopilot';
 import { Behavior } from './Behavior';
 
@@ -6,7 +6,6 @@ import { Behavior } from './Behavior';
 export class NavigationBehavior extends Behavior {
   readonly name = 'Navigation';
   readonly priority = 2;
-  private touchdownAt: number | null = null;
 
   isTriggered(drone: DroneAutopilot): boolean {
     return drone.mode === 'TAKEOFF' || drone.mode === 'HOVER' || drone.mode === 'GOTO_TARGET' || drone.mode === 'AUTOLAND';
@@ -36,22 +35,18 @@ export class NavigationBehavior extends Behavior {
 
   private followRoute(drone: DroneAutopilot): void {
     const { state, world } = drone;
-    const pad = padByName(drone.targetPad!);
-    if (Math.hypot(state.x - pad.x, state.y - pad.y) < FLIGHT.arrivalRadius) {
-      drone.enter('AUTOLAND');
-      this.touchdownAt = null;
-      drone.notify('PAD_ARRIVED', `Arrived at ${pad.name}. Landing.`, 'good', pad.name);
-      return;
-    }
+    if (drone.arrived()) return;
     const aim = drone.lookahead();
     if (!aim) { drone.pathBlocked = true; return; }
     const dx = aim.x - state.x;
     const dy = aim.y - state.y;
     const distance = Math.hypot(dx, dy) || 1;
+    const heading = Math.atan2(dy, dx);
+    const speed = cruiseSpeed(state.yaw, heading);
     drone.physics.apply({
       z: world.terrainHeight(state.x, state.y) + drone.altitude,
-      velocity: { x: (dx / distance) * FLIGHT.cruiseSpeed, y: (dy / distance) * FLIGHT.cruiseSpeed },
-      yaw: distance > 0.05 ? Math.atan2(dy, dx) : undefined,
+      velocity: { x: (dx / distance) * speed, y: (dy / distance) * speed },
+      yaw: distance > 0.05 ? heading : undefined,
     });
   }
 
@@ -60,13 +55,13 @@ export class NavigationBehavior extends Behavior {
     const pad = padByName(drone.targetPad!);
     const floor = world.terrainHeight(pad.x, pad.y) + FLIGHT.restingHeight;
     drone.physics.apply({ z: drone.descendTowards(floor), position: pad, yaw: drone.hold.yaw, level: true });
-    if (this.touchdownAt === null) {
+    if (drone.touchdownAt === null) {
       if (state.z <= floor + 0.06) {
-        this.touchdownAt = world.time;
+        drone.touchdownAt = world.time;
         drone.notify('TOUCHDOWN', `Touchdown on ${pad.name}.`, 'good', pad.name);
       }
-    } else if (world.time - this.touchdownAt >= 1.5) {
-      this.touchdownAt = null;
+    } else if (world.time - drone.touchdownAt >= 1.5) {
+      drone.touchdownAt = null;
       drone.physics.cutMotors();
       drone.clearRoute();
       drone.mode = 'LANDED';

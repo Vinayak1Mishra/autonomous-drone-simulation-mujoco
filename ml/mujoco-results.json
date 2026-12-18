@@ -1,0 +1,20 @@
+{
+ "route": {
+  "routes": 30,
+  "arrived": 30,
+  "routesWithAStarTakeover": 0,
+  "routesPassingOverAnObstacle": 0,
+  "nearestGapMetres": 0.1,
+  "metresFlown": 617,
+  "averageSecondsPerRoute": 17.5
+ },
+ "neural": {
+  "routes": 30,
+  "arrived": 30,
+  "routesWithAStarTakeover": 7,
+  "routesPassingOverAnObstacle": 0,
+  "nearestGapMetres": 0.13,
+  "metresFlown": 722.1,
+  "averageSecondsPerRoute": 23.7
+ }
+}

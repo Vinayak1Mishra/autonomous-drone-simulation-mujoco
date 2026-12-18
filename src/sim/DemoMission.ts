@@ -14,7 +14,7 @@ export class DemoMission {
     { caption: 'Plan: A* finds a route to Pad 2 across ground it has not seen yet.', start: (d) => d.cmdGoto('Pad 2'), done: (_, t) => t > 2.5 },
     { caption: 'Fly: new rocks appear on the map as the drone moves.', start: (d) => d.cmdToggleRoute(), done: (d, t) => t > 2.5 || d.mode !== 'GOTO_TARGET' },
     { caption: 'Challenge: an obstacle drops onto the route, so the drone replans in flight.', start: (d) => d.cmdSpawnObstacle(), done: (d) => d.mode === 'LANDED' },
-    { caption: 'Return: the map is remembered, so the route home avoids known rocks.', start: (d) => { d.cmdGoto('Home'); d.cmdToggleRoute(); }, done: (d) => d.mode === 'LANDED' },
+    { caption: 'Machine learning: a trained neural network steers the drone home.', start: (d) => { d.pilot = 'neural'; d.cmdGoto('Home'); d.cmdToggleRoute(); }, done: (d) => d.mode === 'LANDED' },
   ];
 
   get caption(): string { return this.running ? this.steps[this.index].caption : ''; }
@@ -35,6 +35,7 @@ export class DemoMission {
     if (++this.index >= this.steps.length) {
       this.running = false;
       this.index = 0;
+      drone.pilot = 'route';
       drone.notify('DEMO_COMPLETE', 'Demo finished. Your turn: press L to take off.', 'good');
       return;
     }

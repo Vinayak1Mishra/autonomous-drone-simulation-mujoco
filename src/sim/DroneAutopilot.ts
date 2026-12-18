@@ -1,8 +1,9 @@
-import { FLIGHT, clamp, padByName, type PadName } from './config';
+import { FLIGHT, PADS, clamp, padByName, type PadName } from './config';
 import { BehaviorManager } from './behaviors/BehaviorManager';
 import { EmergencyLandingBehavior } from './behaviors/EmergencyLandingBehavior';
 import { KillSwitchBehavior } from './behaviors/KillSwitchBehavior';
 import { ManualControlBehavior } from './behaviors/ManualControlBehavior';
+import { NeuralNavigationBehavior } from './behaviors/NeuralNavigationBehavior';
 import { NavigationBehavior } from './behaviors/NavigationBehavior';
 import { ObstacleAvoidanceBehavior } from './behaviors/ObstacleAvoidanceBehavior';
 import { TerrainScanningBehavior } from './behaviors/TerrainScanningBehavior';
@@ -10,6 +11,7 @@ import { DronePhysicsController } from './DronePhysicsController';
 import { DynamicObstacleManager } from './DynamicObstacleManager';
 import type { FlightEvent, FlightRecorder } from './FlightRecorder';
 import type { DroneState, MujocoWorld } from './MujocoWorld';
+import type { PilotDecision } from './ml/NeuralPilot';
 import { OCCUPIED, OccupancyGrid } from './OccupancyGrid';
 import { AStarPlanner, DijkstraPlanner, type PathPlanner, type PlanResult } from './PathPlanner';
 import { TerrainScanner } from './TerrainScanner';
@@ -52,12 +54,23 @@ export class DroneAutopilot {
   readonly obstacles: DynamicObstacleManager;
   readonly behaviors: BehaviorManager;
   scanner: TerrainScanner;
+
+  /** Who flies the next leg: the planned A* or Dijkstra route, or the trained network. */
+  pilot: 'route' | 'neural' = 'route';
+  /** True while the network is flying the current leg. */
+  neuralLeg = false;
+  decision: PilotDecision | null = null;
+  neuralStats = { decisions: 0, corrections: 0, takeovers: 0 };
+  touchdownAt: number | null = null;
+  private readonly neural = new NeuralNavigationBehavior();
   state: DroneState;
 
   private readonly planners: PathPlanner[] = [new AStarPlanner(), new DijkstraPlanner()];
   private plannerIndex = 0;
   private steps = 0;
   private verticalSetpoint = 0;
+  private refinedAt = -Infinity;
+  private refinedVersion = -1;
 
   constructor(readonly world: MujocoWorld, readonly recorder: FlightRecorder, random: () => number) {
     this.physics = new DronePhysicsController(world);
@@ -69,6 +82,7 @@ export class DroneAutopilot {
       new EmergencyLandingBehavior(),
       new ObstacleAvoidanceBehavior(),
       new ManualControlBehavior(),
+      this.neural,
       new NavigationBehavior(),
       new TerrainScanningBehavior(),
     ]);
@@ -88,7 +102,11 @@ export class DroneAutopilot {
     // The scanner runs at 50 Hz; the rest of the loop at the full 200 Hz physics rate.
     if (this.steps % 4 === 0) {
       this.scanner.update(x, y, yaw);
-      if (this.mode === 'GOTO_TARGET' && this.routeIsBlocked()) this.pathBlocked = true;
+      if (this.mode === 'GOTO_TARGET') {
+        // The network reacts to obstacles by itself. Its A* route is kept fresh as a fallback.
+        if (this.routeIsBlocked() && !this.neuralLeg) this.pathBlocked = true;
+        else this.refineRoute();
+      }
     }
     this.obstacles.step(this.world.timestep, () => this.cmdSpawnObstacle());
     this.behaviors.step(this);
@@ -107,7 +125,10 @@ export class DroneAutopilot {
     this.input = { ...NO_INPUT };
     this.altitude = FLIGHT.hoverHeight;
     this.replans = 0;
+    this.pilot = 'route';
+    this.neuralStats = { decisions: 0, corrections: 0, takeovers: 0 };
     this.lastPlan = this.comparison = null;
+    this.refinedAt = -Infinity;
     this.clearRoute();
     this.recorder.clear();
     this.behaviors.lastRun.clear();
@@ -187,9 +208,16 @@ export class DroneAutopilot {
   /** O */
   cmdSpawnObstacle(): void {
     const following = this.mode === 'GOTO_TARGET' && this.routeActive;
+    // The network does not follow the route, so its obstacle lands straight ahead of the drone.
+    const { x, y } = this.state;
+    const a = this.decision?.heading ?? 0;
+    const ahead = this.neuralLeg
+      ? [1.3, 1.6, 1.9, 2.2, 2.5, 2.8].map((r) => ({ x: x + r * Math.cos(a), y: y + r * Math.sin(a) }))
+      : this.path.slice(this.pathIndex);
+    const leavesRoute = (ox: number, oy: number, radius: number) => this.routeExistsAround(ox, oy, radius);
     const o = following
-      ? this.obstacles.spawnOnPath(this.path, this.pathIndex, this.state)
-      : this.obstacles.spawnRandom(this.state);
+      ? this.obstacles.spawnOnPath(ahead, this.state, leavesRoute)
+      : this.obstacles.spawnRandom(this.state, leavesRoute);
     if (o) this.notify('OBSTACLE', following ? 'Obstacle dropped near the route.' : 'Obstacle added to the arena.', 'warn', '', o);
   }
 
@@ -203,6 +231,14 @@ export class DroneAutopilot {
   cmdTogglePlanner(): void {
     this.plannerIndex = 1 - this.plannerIndex;
     this.notify('PLANNER', `Planner set to ${this.planner.name} for the next route.`, 'info');
+  }
+
+  /** B */
+  cmdTogglePilot(): void {
+    this.pilot = this.pilot === 'route' ? 'neural' : 'route';
+    this.notify('PILOT', this.pilot === 'neural'
+      ? 'The neural network will steer the next flight.'
+      : `The ${this.planner.name} route will be followed from the next flight.`, 'info');
   }
 
   /** K */
@@ -233,6 +269,8 @@ export class DroneAutopilot {
     this.mode = mode;
     this.hold = { x: this.state.x, y: this.state.y, yaw: this.state.yaw };
     this.verticalSetpoint = this.state.z;
+    this.touchdownAt = null;
+    if (mode !== 'GOTO_TARGET') { this.neuralLeg = false; this.decision = null; }
   }
 
   /** Moves the vertical setpoint gently towards `floor`, so the drone settles instead of dropping. */
@@ -251,17 +289,36 @@ export class DroneAutopilot {
     this.routeActive = true;
     this.altitude = FLIGHT.hoverHeight;
     this.enter('GOTO_TARGET');
-    this.notify('GOTO_TARGET_START', `Flying to ${pad}.`, 'good', pad);
+    this.neuralLeg = this.pilot === 'neural';
+    if (this.neuralLeg) this.neural.begin(this);
+    this.notify('GOTO_TARGET_START', this.neuralLeg ? `Neural network flying to ${pad}.` : `Flying to ${pad}.`, 'good', pad);
+  }
+
+  /** Starts the landing once the drone is above its pad. Shared by both pilots. */
+  arrived(): boolean {
+    const pad = padByName(this.targetPad!);
+    if (Math.hypot(this.state.x - pad.x, this.state.y - pad.y) >= FLIGHT.arrivalRadius) return false;
+    this.enter('AUTOLAND');
+    this.notify('PAD_ARRIVED', `Arrived at ${pad.name}. Landing.`, 'good', pad.name);
+    return true;
+  }
+
+  handOverToAStar(): void {
+    this.neuralLeg = false;
+    this.decision = null;
+    this.neuralStats.takeovers++;
+    this.pathBlocked = true;
+    this.notify('NEURAL_TAKEOVER', `The network is stuck. ${this.planner.name} takes over.`, 'warn', this.targetPad!);
   }
 
   /** Plans from the drone's current position. Keeps the old path if no route exists. */
-  planRoute(name: PadName): boolean {
+  planRoute(name: PadName, compare = true): boolean {
     const pad = padByName(name);
     const from = OccupancyGrid.toCell(this.state.x, this.state.y);
     const to = OccupancyGrid.toCell(pad.x, pad.y);
     const result = this.planner.plan(this.scanner.discovered, from, to);
-    this.lastPlan = result;
-    this.comparison = this.planners[1 - this.plannerIndex].plan(this.scanner.discovered, from, to);
+    if (compare) this.lastPlan = result;
+    if (compare) this.comparison = this.planners[1 - this.plannerIndex].plan(this.scanner.discovered, from, to);
     if (!result.path) return false;
     this.path = result.path.map((c) => OccupancyGrid.toWorld(c.gx, c.gy));
     this.pathIndex = 0;
@@ -278,7 +335,7 @@ export class DroneAutopilot {
     this.pathBlocked = false;
   }
 
-  /** The point 0.6 m further along the route, or null when the drone has strayed too far from it. */
+  /** The point 0.35 m further along the route, or null when the drone has strayed too far from it. */
   lookahead(): { x: number; y: number } | null {
     const { x, y } = this.state;
     const path = this.path;
@@ -297,7 +354,7 @@ export class DroneAutopilot {
     }
     this.pathIndex = segment;
     if (path.length > 1 && best > 1) return null;
-    let remaining = 0.6;
+    let remaining = 0.35;
     for (let i = segment + 1; i < path.length; i++) {
       const d = Math.hypot(path[i].x - point.x, path[i].y - point.y);
       if (d >= remaining) {
@@ -322,6 +379,26 @@ export class DroneAutopilot {
     this.currentPad = null;
     this.enter('TAKEOFF');
     this.notify('TAKEOFF', 'Taking off.', 'info');
+  }
+
+  /** Moves the route away from things the scanner has just found beside it, a few times a second. */
+  private refineRoute(): void {
+    const now = this.world.time;
+    // The network may leave the route, so its guide is planned again from wherever it is.
+    const stale = this.scanner.version !== this.refinedVersion || (this.neuralLeg && now - this.refinedAt > 1);
+    if (!stale || now - this.refinedAt < 0.25) return;
+    this.refinedVersion = this.scanner.version;
+    this.refinedAt = now;
+    this.planRoute(this.targetPad!, false);
+  }
+
+  /** True if the drone (and every pad it may want next) can still be reached with this obstacle in place. */
+  private routeExistsAround(ox: number, oy: number, radius: number): boolean {
+    const test = new OccupancyGrid();
+    test.cells.set(this.truth.cells);
+    OccupancyGrid.forEachInCircle(ox, oy, radius + 0.1, (gx, gy, x, y) => { if (!OccupancyGrid.isPad(x, y)) test.set(gx, gy, OCCUPIED); });
+    const from = OccupancyGrid.toCell(this.state.x, this.state.y);
+    return PADS.every((p) => this.planners[0].plan(test, from, OccupancyGrid.toCell(p.x, p.y)).path !== null);
   }
 
   private routeIsBlocked(): boolean {

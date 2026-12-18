@@ -27,7 +27,7 @@ export class TerrainView {
       uDrone: { value: new THREE.Vector3() },
       uCone: { value: 0 },
     };
-    const material = new THREE.MeshStandardMaterial({ color: '#8d7fa8', roughness: 0.95 });
+    const material = new THREE.MeshStandardMaterial({ color: '#14203c', roughness: 0.8 });
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
@@ -43,10 +43,10 @@ export class TerrainView {
           }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           vec4 cell = texture2D(uMap, (vGround + ${ARENA_HALF.toFixed(1)}) / ${(2 * ARENA_HALF).toFixed(1)});
-          diffuseColor.rgb *= mix(0.34, 1.0, cell.r);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.16, 0.2), cell.g * 0.55);`)
+          diffuseColor.rgb *= mix(0.45, 1.5, cell.r);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.035, 0.05), cell.g * 0.6);`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-          totalEmissiveRadiance += vec3(0.0, 0.55, 0.75) * gridLine(vGround, 0.4) * mix(0.1, 0.62, cell.r);
+          totalEmissiveRadiance += vec3(0.0, 0.42, 1.0) * gridLine(vGround / 0.4, 0.5) * mix(0.16, 1.0, cell.r) * (1.0 - 0.5 * cell.g);
           vec2 toPoint = vGround - uDrone.xy;
           float range = length(toPoint);
           float bearing = abs(atan(sin(atan(toPoint.y, toPoint.x) - uDrone.z), cos(atan(toPoint.y, toPoint.x) - uDrone.z)));

@@ -55,6 +55,24 @@ _GEOM_COLOR = np.array([0.0, 1.0, 0.5, 0.8], dtype=np.float32)
 #  A* Pathfinder  (replaces Dijkstra for user-commanded flights)
 # ============================================================
 
+# Extra cost by distance to the nearest obstacle, in cells of 0.1 m. The drone is about 0.3 m in
+# radius, so routes stay 0.5 m away from obstacles unless there is no other way.
+_CLEARANCE = {1: 14.0, 2: 9.0, 3: 5.0, 4: 2.0, 5: 0.7}
+
+def clearance_costs(grid):
+    """Cost of being near an obstacle, for every cell. Shared by A* and Dijkstra."""
+    h, w = grid.shape
+    occupied = np.pad(grid == 1, 5)
+    costs = np.zeros((h, w))
+    for dy in range(-5, 6):
+        for dx in range(-5, 6):
+            ring = int(math.hypot(dx, dy) + 1e-9)
+            if 1 <= ring <= 5:
+                shifted = occupied[5-dy:5-dy+h, 5-dx:5-dx+w]
+                np.maximum(costs, shifted * _CLEARANCE[ring], out=costs)
+    return costs
+
+
 def run_astar(grid, start, goal):
     """
     A* search on the occupancy grid.
@@ -70,6 +88,7 @@ def run_astar(grid, start, goal):
         dx = abs(a[0]-b[0]);  dy = abs(a[1]-b[1])
         return max(dx, dy) + (1.414 - 1.0) * min(dx, dy)
 
+    clearance = clearance_costs(grid).tolist()
     g_score = {start: 0.0}
     f_score = {start: heuristic(start, goal)}
     open_q  = [(f_score[start], start)]
@@ -95,12 +114,7 @@ def run_astar(grid, start, goal):
                 continue
             if grid[ny, nx] == 1 or nb in closed:
                 continue
-            # Obstacle inflation cost (same as Dijkstra version)
-            near = any(
-                0 <= nx+ox < width and 0 <= ny+oy < height and grid[ny+oy, nx+ox] == 1
-                for ox in (-1,0,1) for oy in (-1,0,1)
-            )
-            tentative_g = g_score[cur] + sc + (3.0 if near else 0.0)
+            tentative_g = g_score[cur] + sc + clearance[ny][nx]
             if tentative_g < g_score.get(nb, 1e18):
                 g_score[nb] = tentative_g
                 f_score[nb] = tentative_g + heuristic(nb, goal)
@@ -127,7 +141,7 @@ class DronePhysicsController:
     # Attitude
     KP_ATT = 6.0;  KD_ATT = 2.5
     # Yaw rate
-    KP_YAW = 3.0
+    KP_YAW = 3.0;  KP_HEADING = 9.0
     # Drag
     K_DRAG_LIN = 1.8;  K_DRAG_ROT = 0.6
     # Limits
@@ -218,7 +232,7 @@ class DronePhysicsController:
             ye = target_yaw - cur_yaw
             if ye >  math.pi: ye -= 2.0*math.pi
             if ye < -math.pi: ye += 2.0*math.pi
-            t_yaw = self.KP_YAW*ye - (self.KD_ATT+kr)*oz
+            t_yaw = self.KP_HEADING*ye - (self.KD_ATT+kr)*oz
         xf = self.data.xfrc_applied
         b  = self.body_id
         xf[b,0]=f_x; xf[b,1]=f_y; xf[b,2]=f_z
@@ -741,8 +755,8 @@ class DroneAutopilot:
         if best_dist > 2.0:   # too far from path
             return None
 
-        # Walk 0.6 m lookahead along path
-        remaining = 0.6
+        # Walk 0.35 m lookahead along path
+        remaining = 0.35
         ti = best_idx
         px = best_cx;  py = best_cy
         while remaining > 0.0 and ti < n - 1:
@@ -773,6 +787,10 @@ class DroneAutopilot:
             # Check path validity
             if self.state == "GOTO_TARGET" and self.check_path_validity():
                 self.path_blocked = True
+            # Twice a second, move the route away from things just found beside it
+            elif (self.state == "GOTO_TARGET" and self.planner_algorithm == "A*"
+                  and self.log_step_counter % 100 == 0):
+                self.replan_to_target()
 
         # Update dynamic obstacles timers / periodic spawning (Feature 2)
         if hasattr(self, "obstacle_manager") and self.obstacle_manager is not None:
@@ -816,6 +834,7 @@ def run_dijkstra(grid, start_coords, end_coords):
     queue = [(0.0, start_coords[0], start_coords[1])]
     heapq.heapify(queue)
     dist = {start_coords: 0.0};  parent = {}
+    clearance = clearance_costs(grid).tolist()
     dirs = [(1,0,1.0),(-1,0,1.0),(0,1,1.0),(0,-1,1.0),
             (1,1,1.414),(1,-1,1.414),(-1,1,1.414),(-1,-1,1.414)]
     found = False
@@ -826,9 +845,7 @@ def run_dijkstra(grid, start_coords, end_coords):
         for ddx,ddy,sc in dirs:
             nx,ny = cx+ddx, cy+ddy
             if 0<=nx<width and 0<=ny<height and grid[ny,nx]!=1:
-                near = any(0<=nx+ox<width and 0<=ny+oy<height and grid[ny+oy,nx+ox]==1
-                           for ox in (-1,0,1) for oy in (-1,0,1))
-                nd = d + sc + (3.0 if near else 0.0)
+                nd = d + sc + clearance[ny][nx]
                 if nd < dist.get((nx,ny), 1e18):
                     dist[(nx,ny)] = nd;  parent[(nx,ny)] = (cx,cy)
                     heapq.heappush(queue, (nd,nx,ny))
@@ -854,7 +871,7 @@ def build_ground_truth_grid(model, grid_size=160):
         if name and (name.startswith("rock_") or name.startswith("dyn_")):
             bx, by, _ = model.body_pos[b]
             size = model.geom_size[model.body_geomadr[b]]
-            grid[(RX-bx)**2 + (RY-by)**2 < (max(size[0], size[1])*1.15)**2] = 1
+            grid[(RX-bx)**2 + (RY-by)**2 < (max(size[0], size[1])*1.15 + 0.1)**2] = 1
     for _, px, py, pr in _PADS:
         grid[(RX-px)**2 + (RY-py)**2 < pr**2] = 0
     return grid

@@ -1,5 +1,7 @@
 node_modules
 dist
+*.nbi
+*.nbc
 .vercel
 *.log
 __pycache__/

@@ -41,10 +41,11 @@ export const KEY_GROUPS: KeyGroup[] = [
     ],
   },
   {
-    title: 'Make it harder', layout: 'list', keys: [
+    title: 'Test it', layout: 'list', keys: [
       k('KeyO', 'O', 'Drop an obstacle', 'Drop an obstacle, on the route if flying one'),
       k('KeyR', 'R', 'Random obstacles', 'Turn random obstacles on or off'),
       k('KeyP', 'P', 'Planner', 'Switch between A* and Dijkstra'),
+      k('KeyB', 'B', 'Pilot', 'Choose who flies: the planned route or the neural network'),
     ],
   },
   {

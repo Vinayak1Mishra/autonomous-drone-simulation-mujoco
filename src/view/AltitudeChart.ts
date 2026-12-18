@@ -19,8 +19,8 @@ export class AltitudeChart {
     const y = (v: number) => h - 8 - ((v + 0.3) / (top + 0.3)) * (h - 14);
     c.font = '10px B612, sans-serif';
     c.textBaseline = 'middle';
-    c.fillStyle = '#4c4a6b';
-    c.strokeStyle = '#c3c5d6';
+    c.fillStyle = '#9db8cc';
+    c.strokeStyle = '#1d3a57';
     c.lineWidth = 1;
     for (let v = 0; v <= top; v++) {
       c.beginPath(); c.moveTo(left, y(v)); c.lineTo(w, y(v)); c.stroke();
@@ -29,7 +29,7 @@ export class AltitudeChart {
     if (samples.length < 2) return;
     const end = samples[samples.length - 1].t;
     const x = (t: number) => w - ((end - t) / 20) * (w - left);
-    c.fillStyle = 'rgba(196,62,72,.5)';
+    c.fillStyle = 'rgba(255,90,90,.6)';
     for (const s of samples) c.fillRect(x(s.t) - 1, y(s.raw) - 1, 2, 2);
     const line = (key: 'truth' | 'kalman', color: string, width: number) => {
       c.strokeStyle = color; c.lineWidth = width;
@@ -37,7 +37,7 @@ export class AltitudeChart {
       samples.forEach((s, i) => (i ? c.lineTo(x(s.t), y(s[key])) : c.moveTo(x(s.t), y(s[key]))));
       c.stroke();
     };
-    line('truth', '#1d1b3a', 3);
-    line('kalman', '#2fb4e6', 1.5);
+    line('truth', '#ffffff', 3);
+    line('kalman', '#00a8ff', 1.5);
   }
 }

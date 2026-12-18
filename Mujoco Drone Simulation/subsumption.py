@@ -231,8 +231,13 @@ class NavigationBehavior(Behavior):
                 dist = math.sqrt(vxd*vxd + vyd*vyd)
                 if dist > 0.01:
                     inv = 1.0 / dist
-                    des_vx = vxd * inv * drone.cruise_speed
-                    des_vy = vyd * inv * drone.cruise_speed
+                    # Look before you fly: the scanner only sees forwards, so slow down until
+                    # the nose points where the drone is going
+                    _, _, yaw = drone.physics._quat_rpy(drone.data.xquat[drone.drone_body_id])
+                    facing = math.cos(math.atan2(vyd, vxd) - yaw)
+                    speed = drone.cruise_speed * max(0.06, min(1.0, (facing - 0.5) / 0.4))
+                    des_vx = vxd * inv * speed
+                    des_vy = vyd * inv * speed
                     des_yaw = math.atan2(vyd, vxd) if dist > 0.05 else None
                 else:
                     des_vx = des_vy = 0.0;  des_yaw = None

@@ -4,6 +4,9 @@ import { FREE, OCCUPIED, OccupancyGrid } from './OccupancyGrid';
 
 export interface Obstacle { body: number; name: string; x: number; y: number; z: number; radius: number }
 
+/** Refuses places that would cut a pad off completely. */
+type Check = (x: number, y: number, radius: number) => boolean;
+
 interface Spare { body: number; name: string; radius: number; lift: number }
 
 /**
@@ -48,26 +51,25 @@ export class DynamicObstacleManager {
     }
   }
 
-  /** Blocks the route 1.2 m or more ahead of the drone, but never on a landing pad. */
-  spawnOnPath(path: { x: number; y: number }[], fromIndex: number, drone: { x: number; y: number }): Obstacle | null {
+  /** Blocks the route 1.2 m or more ahead of the drone, but never on a landing pad or where it would leave no way round. */
+  spawnOnPath(path: { x: number; y: number }[], drone: { x: number; y: number }, allowed: Check): Obstacle | null {
     const radius = this.nextSpare().radius;
-    for (let i = fromIndex; i < path.length; i++) {
-      const p = path[i];
+    for (const p of path) {
       const distance = Math.hypot(p.x - drone.x, p.y - drone.y);
       if (distance < 1.2) continue;
       if (distance > 4) break;
-      if (this.isClear(p.x, p.y, radius, 0)) return this.place(p.x, p.y);
+      if (this.isClear(p.x, p.y, radius, 0) && allowed(p.x, p.y, radius)) return this.place(p.x, p.y);
     }
-    return this.spawnRandom(drone);
+    return this.spawnRandom(drone, allowed);
   }
 
-  spawnRandom(drone: { x: number; y: number }): Obstacle | null {
+  spawnRandom(drone: { x: number; y: number }, allowed: Check): Obstacle | null {
     const radius = this.nextSpare().radius;
     for (let attempt = 0; attempt < 100; attempt++) {
       const x = -6 + 12 * this.random();
       const y = -6 + 12 * this.random();
       if (Math.hypot(x - drone.x, y - drone.y) < 1.2) continue;
-      if (this.isClear(x, y, radius, 0.3)) return this.place(x, y);
+      if (this.isClear(x, y, radius, 0.3) && allowed(x, y, radius)) return this.place(x, y);
     }
     return null;
   }
@@ -97,7 +99,7 @@ export class DynamicObstacleManager {
   private refreshMap(): void {
     this.truth.cells.set(this.staticMap);
     for (const o of this.active) {
-      OccupancyGrid.forEachInCircle(o.x, o.y, o.radius, (gx, gy, x, y) => {
+      OccupancyGrid.forEachInCircle(o.x, o.y, o.radius + 0.1, (gx, gy, x, y) => {
         this.truth.cells[gy * GRID_SIZE + gx] = OccupancyGrid.isPad(x, y) ? FREE : OCCUPIED;
       });
     }

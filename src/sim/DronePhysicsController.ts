@@ -22,7 +22,7 @@ export class DronePhysicsController {
     kpZ: 28, kiZ: 4.5, kdZ: 12,
     kpXY: 18, kdXY: 9,
     kpAtt: 6, kdAtt: 2.5,
-    kpYaw: 3,
+    kpYaw: 3, kpHeading: 9,
     dragLinear: 1.8, dragAngular: 0.6,
     maxLateral: 30, integralClamp: 8, maxThrust: 50, maxTilt: 0.24,
   } as const;
@@ -71,7 +71,7 @@ export class DronePhysicsController {
       G.kpAtt * (pitchTarget - s.pitch) - kd * s.wy,
       target.yawRate !== undefined
         ? G.kpYaw * (target.yawRate - s.wz)
-        : G.kpYaw * wrapAngle((target.yaw ?? s.yaw) - s.yaw) - kd * s.wz,
+        : G.kpHeading * wrapAngle((target.yaw ?? s.yaw) - s.yaw) - kd * s.wz,
     ];
     this.world.applyWrench([fx, fy, clamp(fz, 0, G.maxThrust)], torque);
   }
